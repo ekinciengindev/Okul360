@@ -525,7 +525,7 @@ async function runTests() {
   await testCase('PARENT-01', 'Veli Girişi', '05xx standart formatta telefon numarası ile veli girişi (05349577969)', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '05349577969' }
+      body: { role: 'parent', phone: '05349577969', password: '123' }
     });
     if (res.status !== 200 || res.data?.role !== 'parent' || !res.data?.studentId) {
       throw new Error(`Veli girişi başarısız: HTTP ${res.status}, Yanıt: ${res.raw}`);
@@ -536,7 +536,7 @@ async function runTests() {
   await testCase('PARENT-02', 'Veli Girişi', '+905xx uluslararası formatta telefon ile veli girişi (+905349577969)', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '+905349577969' }
+      body: { role: 'parent', phone: '+905349577969', password: '123' }
     });
     if (res.status !== 200 || !res.data?.studentId) {
       throw new Error(`+90 formatı başarısız: HTTP ${res.status}, Yanıt: ${res.raw}`);
@@ -547,7 +547,7 @@ async function runTests() {
   await testCase('PARENT-03', 'Veli Girişi', 'Boşluklu formatta telefon ile veli girişi ("0 534 957 79 69")', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '0 534 957 79 69' }
+      body: { role: 'parent', phone: '0 534 957 79 69', password: '123' }
     });
     if (res.status !== 200 || !res.data?.studentId) {
       throw new Error(`Boşluklu telefon formatı başarısız: HTTP ${res.status}, Yanıt: ${res.raw}`);
@@ -558,7 +558,7 @@ async function runTests() {
   await testCase('PARENT-04', 'Veli Girişi', 'Tireli / Parantezli format ("+90 (534) 957-79-69")', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '+90 (534) 957-79-69' }
+      body: { role: 'parent', phone: '+90 (534) 957-79-69', password: '123' }
     });
     if (res.status !== 200 || !res.data?.studentId) {
       throw new Error(`Tireli format başarısız: HTTP ${res.status}, Yanıt: ${res.raw}`);
@@ -569,7 +569,7 @@ async function runTests() {
   await testCase('PARENT-05', 'Veli Girişi', 'Sistemde kayıtlı olmayan telefon numarası ile girişte 401 dönmeli', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '05991112233' }
+      body: { role: 'parent', phone: '05991112233', password: '123' }
     });
     if (res.status !== 401 || res.data?.success !== false) {
       throw new Error(`Kayıtsız numara 401 dönmedi: HTTP ${res.status}, Yanıt: ${res.raw}`);
@@ -580,7 +580,7 @@ async function runTests() {
   await testCase('PARENT-06', 'Veli Girişi', 'Geçersiz / çok kısa telefon numarasında 400 dönmeli ("12345")', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '12345' }
+      body: { role: 'parent', phone: '12345', password: '123' }
     });
     if (res.status !== 400) throw new Error(`Beklenen 400, Alınan: ${res.status}`);
     return `Doğrulama Başarılı: "${res.data?.message}"`;
@@ -589,10 +589,35 @@ async function runTests() {
   await testCase('PARENT-07', 'Veli Girişi', 'Boş telefon numarasında 400 dönmeli', async () => {
     const res = await makeRequest(API_URL, '/api/auth/login', {
       method: 'POST',
-      body: { role: 'parent', phone: '' }
+      body: { role: 'parent', phone: '', password: '123' }
     });
     if (res.status !== 400) throw new Error(`Beklenen 400, Alınan: ${res.status}`);
     return `400 Alındı: "${res.data?.message}"`;
+  });
+
+  await testCase('PARENT-08', 'Veli Girişi', 'Şifresiz veli girişi 400 ile REDDEDİLMELİ', async () => {
+    const res = await makeRequest(API_URL, '/api/auth/login', {
+      method: 'POST',
+      body: { role: 'parent', phone: '05349577969' }
+    });
+    if (res.status !== 400 || res.data?.success) throw new Error(`Beklenen 400, Alınan: ${res.status}`);
+    return `Şifresiz giriş engellendi: "${res.data?.message}"`;
+  });
+
+  await testCase('PARENT-09', 'Veli Girişi', 'Yanlış şifre ile veli girişi 401 dönmeli', async () => {
+    const res = await makeRequest(API_URL, '/api/auth/login', {
+      method: 'POST',
+      body: { role: 'parent', phone: '05429876543', password: 'yanlis' }
+    });
+    if (res.status !== 401) throw new Error(`Beklenen 401, Alınan: ${res.status}`);
+    return `401 Alındı: "${res.data?.message}"`;
+  });
+
+  await testCase('SUP-01', 'Destek', 'Destek sayfası (/support) 200 ve HTML dönmeli', async () => {
+    const r = await fetch(API_URL + '/support');
+    const t = await r.text();
+    if (r.status !== 200 || !t.includes('Okul360 Destek')) throw new Error(`Status ${r.status}`);
+    return 'Destek sayfası aktif';
   });
 
   // =========================================================================
@@ -676,6 +701,64 @@ async function runTests() {
       throw new Error(`Kota bilgileri tutarsız! Count: ${sub.currentStudentCount}, Quota: ${sub.studentQuota}, isQuotaFull: ${sub.isQuotaFull}`);
     }
     return `Kota Durumu Doğrulandı: ${sub.currentStudentCount}/${sub.studentQuota} (isQuotaFull=${sub.isQuotaFull}, Kalan Gün=${sub.daysLeft})`;
+  });
+
+  await testCase('STU-05', 'Öğrenci İşlemleri', 'Veli şifresi belirlenerek öğrenci kaydı yapılabilmeli ve bu şifreyle veli girişi doğrulanmalı', async () => {
+    const testPhone = '05391234567';
+    const customPass = 'GuvenliVeli2026';
+    const addRes = await makeRequest(API_URL, '/api/students', {
+      method: 'POST',
+      headers: { 'x-school-id': 'school_1' },
+      body: {
+        name: 'Emir',
+        surname: 'Yıldız',
+        className: '2-B',
+        fatherName: 'Mehmet Yıldız',
+        fatherPhone: testPhone,
+        parentPassword: customPass
+      }
+    });
+    if (addRes.status !== 200 || !addRes.data?.student?.id) {
+      throw new Error(`Öğrenci ve veli şifresi eklenemedi: HTTP ${addRes.status}, Yanıt: ${addRes.raw}`);
+    }
+    const studentId = addRes.data.student.id;
+
+    // Veli girişi doğrulama
+    const loginRes = await makeRequest(API_URL, '/api/auth/login', {
+      method: 'POST',
+      body: { role: 'parent', phone: testPhone, password: customPass }
+    });
+    if (loginRes.status !== 200 || loginRes.data?.role !== 'parent') {
+      throw new Error(`Belirlenen veli şifresiyle giriş yapılamadı: HTTP ${loginRes.status}`);
+    }
+
+    return `Veli Şifresiyle Kayıt & Giriş Doğrulandı: StudentId="${studentId}", Rol="${loginRes.data.role}"`;
+  });
+
+  await testCase('STU-06', 'Öğrenci İşlemleri', 'Okul İdaresi velinin giriş şifresini güncelleyebilmeli (PUT /api/students/:id/parent-password)', async () => {
+    const studentsRes = await makeRequest(API_URL, '/api/students', { headers: { 'x-school-id': 'school_1' } });
+    const targetStudent = studentsRes.data?.find(s => s.name === 'Emir');
+    if (!targetStudent) throw new Error('Hedef öğrenci bulunamadı');
+
+    const newPass = 'YeniSifre999';
+    const putRes = await makeRequest(API_URL, `/api/students/${targetStudent.id}/parent-password`, {
+      method: 'PUT',
+      headers: { 'x-school-id': 'school_1' },
+      body: { newPassword: newPass }
+    });
+    if (putRes.status !== 200 || !putRes.data?.success) {
+      throw new Error(`Şifre güncelleme başarısız: HTTP ${putRes.status}`);
+    }
+
+    // Yeni şifreyle giriş doğrulama
+    const loginRes = await makeRequest(API_URL, '/api/auth/login', {
+      method: 'POST',
+      body: { role: 'parent', phone: '05391234567', password: newPass }
+    });
+    if (loginRes.status !== 200) {
+      throw new Error(`Yeni güncellenen şifreyle giriş yapılamadı: HTTP ${loginRes.status}`);
+    }
+    return `İdare Şifre Güncellemesi ve Yeni Şifreyle Giriş Doğrulandı`;
   });
 
   // =========================================================================

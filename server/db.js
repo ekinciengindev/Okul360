@@ -99,7 +99,9 @@ const Student = sequelize.define('Student', {
 
   // Geriye dönük uyumluluk için
   parentName: { type: DataTypes.STRING, allowNull: false },
-  parentPhone: { type: DataTypes.STRING, allowNull: false }
+  parentPhone: { type: DataTypes.STRING, allowNull: false },
+  // Veli giriş şifresi (bcrypt hash). Boşsa başlangıç şifresi geçerlidir.
+  parentPassword: { type: DataTypes.STRING, allowNull: true }
 });
 
 const Lesson = sequelize.define('Lesson', {
@@ -580,6 +582,19 @@ const seedDatabase = async () => {
   }
 };
 
+const ensureParentPasswordColumn = async () => {
+  try {
+    const qi = sequelize.getQueryInterface();
+    const desc = await qi.describeTable(Student.getTableName());
+    if (!desc.parentPassword) {
+      await qi.addColumn(Student.getTableName(), 'parentPassword', { type: DataTypes.STRING, allowNull: true });
+      console.log('parentPassword kolonu eklendi.');
+    }
+  } catch (e) {
+    console.error('parentPassword migration hatası:', e.message || e);
+  }
+};
+
 const initDb = async () => {
   try {
     await sequelize.authenticate();
@@ -596,6 +611,8 @@ const initDb = async () => {
         console.error('Sequelize sync hatası (sunucu çalışmaya devam ediyor):', err2.message || err2);
       }
     }
+
+    await ensureParentPasswordColumn();
     
     // Seed initial mock values
     try {

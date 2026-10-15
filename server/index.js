@@ -151,9 +151,26 @@ app.post('/api/upload', (req, res, next) => {
 });
 
 // Parent Login Helper
-const handleParentLogin = async (phone, res) => {
+const PARENT_DEFAULT_PASSWORD = '123';
+const parentFailMap = new Map();
+const verifyParentPassword = async (student, password) => {
+  if (student.parentPassword) {
+    return bcrypt.compare(String(password), student.parentPassword);
+  }
+  return String(password) === PARENT_DEFAULT_PASSWORD;
+};
+
+const handleParentLogin = async (phone, res, password) => {
   if (!phone) {
     return res.status(400).json({ success: false, message: 'Lütfen telefon numaranızı girin!' });
+  }
+  if (!password) {
+    return res.status(400).json({ success: false, message: 'Lütfen şifrenizi girin!' });
+  }
+  const lockKey = cleanPhone(phone);
+  const lock = parentFailMap.get(lockKey);
+  if (lock && lock.count >= 5 && Date.now() - lock.at < 5 * 60 * 1000) {
+    return res.status(429).json({ success: false, message: 'Çok fazla hatalı deneme. Lütfen 5 dakika sonra tekrar deneyiniz.' });
   }
   const phoneDigits = cleanPhone(phone);
   if (!phoneDigits || phoneDigits.length < 10) {
@@ -186,7 +203,15 @@ const handleParentLogin = async (phone, res) => {
   }
 
   if (student) {
+    const ok = await verifyParentPassword(student, password);
+    if (!ok) {
+      const cur = parentFailMap.get(lockKey) || { count: 0, at: 0 };
+      parentFailMap.set(lockKey, { count: cur.count + 1, at: Date.now() });
+      return res.status(401).json({ success: false, message: 'Girdiğiniz şifre hatalı. Lütfen tekrar deneyiniz.' });
+    }
+    parentFailMap.delete(lockKey);
     return res.json({
+      mustChangePassword: !student.parentPassword,
       success: true,
       role: 'parent',
       parentPhone: phone,
@@ -203,11 +228,344 @@ const handleParentLogin = async (phone, res) => {
   }
 };
 
+// Parent Password Change API (applies to all students linked to the phone)
+app.post('/api/auth/parent-change-password', async (req, res) => {
+  try {
+    const { phone, oldPassword, newPassword } = req.body || {};
+    const digits = cleanPhone(phone);
+    if (!digits || digits.length < 10 || !oldPassword || !newPassword) {
+      return res.status(400).json({ success: false, message: 'Telefon, mevcut şifre ve yeni şifre zorunludur!' });
+    }
+    if (String(newPassword).length < 4) {
+      return res.status(400).json({ success: false, message: 'Yeni şifre en az 4 karakter olmalıdır!' });
+    }
+    const students = (await db.Student.findAll()).filter(s =>
+      [s.parentPhone, s.motherPhone, s.fatherPhone, s.emergencyContact].some(p => cleanPhone(p) === digits));
+    if (students.length === 0) {
+      return res.status(404).json({ success: false, message: 'Bu telefon numarasına kayıtlı öğrenci bulunamadı!' });
+    }
+    if (!(await verifyParentPassword(students[0], oldPassword))) {
+      return res.status(401).json({ success: false, message: 'Mevcut şifreniz hatalı!' });
+    }
+    const hash = await bcrypt.hash(String(newPassword), 10);
+    for (const s of students) { s.parentPassword = hash; await s.save(); }
+    return res.json({ success: true, message: 'Şifreniz başarıyla güncellendi.' });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: 'Şifre güncellenemedi: ' + (err.message || 'Hata') });
+  }
+});
+
+// Public Support Page (App Store Support URL - Guideline 1.5 Safety Compliance)
+const SUPPORT_HTML = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Okul360 - Destek ve İletişim / Customer Support</title>
+  <meta name="description" content="Okul360 mobil uygulaması resmi destek, yardım ve iletişim merkezi. Official customer support center for Okul360 iOS app.">
+  <style>
+    :root {
+      --primary: #1e40af;
+      --primary-dark: #0f172a;
+      --accent: #2563eb;
+      --bg: #f8fafc;
+      --card-bg: #ffffff;
+      --text: #1e293b;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #f1f5f9;
+      color: var(--text);
+      line-height: 1.6;
+    }
+    header {
+      background: linear-gradient(135deg, #0b1f4d 0%, #1e3a8a 50%, #2563eb 100%);
+      color: #ffffff;
+      padding: 48px 20px 36px;
+      text-align: center;
+    }
+    header .logo-badge {
+      display: inline-block;
+      background: rgba(255, 255, 255, 0.15);
+      backdrop-filter: blur(8px);
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      margin-bottom: 12px;
+    }
+    header h1 {
+      font-size: 32px;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+    header p {
+      font-size: 16px;
+      opacity: 0.9;
+      max-width: 600px;
+      margin: 0 auto;
+    }
+    .lang-switcher {
+      margin-top: 16px;
+      display: inline-flex;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.2);
+      padding: 4px;
+      border-radius: 8px;
+    }
+    .lang-switcher a {
+      color: #fff;
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 6px;
+    }
+    .lang-switcher a.active {
+      background: #ffffff;
+      color: #0b1f4d;
+    }
+    main {
+      max-width: 820px;
+      margin: -24px auto 48px;
+      padding: 0 16px;
+    }
+    .card {
+      background: var(--card-bg);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 20px;
+      box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.06);
+      border: 1px solid var(--border);
+    }
+    .card h2 {
+      font-size: 20px;
+      color: var(--primary);
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .contact-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .contact-item {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: all 0.2s;
+    }
+    .contact-item:hover {
+      border-color: var(--accent);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.08);
+    }
+    .contact-item .label {
+      font-size: 12px;
+      text-transform: uppercase;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+    .contact-item a {
+      color: var(--accent);
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      word-break: break-all;
+    }
+    .contact-item .desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .faq-item {
+      border-bottom: 1px solid var(--border);
+      padding: 14px 0;
+    }
+    .faq-item:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .faq-question {
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+    .faq-answer {
+      font-size: 14px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+    .links-grid {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: #f1f5f9;
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 13px;
+      border: 1px solid var(--border);
+    }
+    .btn-link:hover {
+      background: #e2e8f0;
+    }
+    footer {
+      text-align: center;
+      padding: 24px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo-badge">Okul360 Resmi Destek</div>
+    <h1>Okul360 Destek Merkezi</h1>
+    <p>Destek, teknik yardım, veli şifre işlemleri ve geri bildirim için doğrudan ekibimizle iletişime geçebilirsiniz.</p>
+    <div class="lang-switcher">
+      <a href="#tr" class="active">Türkçe</a>
+      <a href="#en">English</a>
+    </div>
+  </header>
+
+  <main id="tr">
+    <!-- İletişim Kartı -->
+    <section class="card">
+      <h2>📞 Doğrudan İletişim Kanalları</h2>
+      <p style="font-size: 14px; color: var(--text-muted);">
+        Uygulama ile ilgili her türlü soru, hata bildirimi veya hesap talepleriniz için bize aşağıdaki kanallardan 7/24 ulaşabilirsiniz. Talepleriniz en geç <strong>24 saat</strong> içinde yanıtlanmaktadır.
+      </p>
+
+      <div class="contact-grid">
+        <div class="contact-item">
+          <span class="label">E-Posta / Destek</span>
+          <a href="mailto:ekinciengin@icloud.com">ekinciengin@icloud.com</a>
+          <span class="desc">Tüm teknik konular ve destek talepleri</span>
+        </div>
+        <div class="contact-item">
+          <span class="label">Telefon / WhatsApp</span>
+          <a href="tel:+905349577969">+90 534 957 79 69</a>
+          <span class="desc">Hızlı teknik yardım ve danışma hattı</span>
+        </div>
+        <div class="contact-item">
+          <span class="label">Çalışma Saatleri</span>
+          <span style="font-weight:600; color:var(--text); font-size:14px;">Pazartesi - Cuma / 08:30 - 18:30</span>
+          <span class="desc">Hafta sonu acil destek e-posta ile</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sıkça Sorulan Sorular -->
+    <section class="card">
+      <h2>❓ Sıkça Sorulan Sorular (SSS)</h2>
+
+      <div class="faq-item">
+        <div class="faq-question">1. Veli olarak uygulamaya nasıl giriş yapabilirim?</div>
+        <div class="faq-answer">
+          Okulunuza kayıtlı olan cep telefonu numaranız (örn: 05xx xxx xx xx) ve okul idaresi tarafından tarafınıza iletilen şifreniz ile "Veli Girişi" sekmesinden anında giriş yapabilirsiniz. İlk girişten sonra dilediğiniz zaman profilinizden şifrenizi değiştirebilirsiniz.
+        </div>
+      </div>
+
+      <div class="faq-item">
+        <div class="faq-question">2. Şifremi unuttum, ne yapmalıyım?</div>
+        <div class="faq-answer">
+          Şifrenizi unuttuysanız okul idareniz ile iletişime geçebilir veya yukarıdaki destek e-posta adresimize kayıtlı telefon numaranızla başvurarak şifrenizin sıfırlanmasını talep edebilirsiniz.
+        </div>
+      </div>
+
+      <div class="faq-item">
+        <div class="faq-question">3. Hesabımı ve verilerimi nasıl silebilirim?</div>
+        <div class="faq-answer">
+          Uygulama içerisinden profil menüsündeki "Hesabımı Sil" butonunu kullanarak anında talep oluşturabilir veya <strong>ekinciengin@icloud.com</strong> adresine hesap silme talebinizi iletebilirsiniz. Verileriniz KVKK kapsamında 24 saat içinde kalıcı olarak silinir.
+        </div>
+      </div>
+
+      <div class="faq-item">
+        <div class="faq-question">4. Bildirimleri alamıyorum, ne yapmalıyım?</div>
+        <div class="faq-answer">
+          Cihazınızın Ayarlar &gt; Bildirimler &gt; Okul360 menüsünden bildirim izinlerinin açık olduğunu teyit ediniz.
+        </div>
+      </div>
+    </section>
+
+    <!-- English Support Section for Apple App Review -->
+    <section class="card" id="en" style="border-left: 4px solid var(--accent);">
+      <h2>🌐 Customer Support & App Information (English)</h2>
+      <p style="font-size: 14px; color: var(--text-muted); margin-bottom: 12px;">
+        Welcome to the official support portal for <strong>Okul360 - School & Parent Tracking App</strong>.
+      </p>
+
+      <div class="contact-grid">
+        <div class="contact-item">
+          <span class="label">Support Email</span>
+          <a href="mailto:ekinciengin@icloud.com">ekinciengin@icloud.com</a>
+          <span class="desc">English inquiry response within 24 hours</span>
+        </div>
+        <div class="contact-item">
+          <span class="label">Phone / WhatsApp</span>
+          <a href="tel:+905349577969">+90 534 957 79 69</a>
+          <span class="desc">Direct customer assistance</span>
+        </div>
+      </div>
+
+      <div style="margin-top: 16px;">
+        <div class="faq-item">
+          <div class="faq-question">How can parents log in?</div>
+          <div class="faq-answer">Parents log in using their registered mobile phone number and password issued by their school administration. Once logged in, parents can update their password under the profile settings.</div>
+        </div>
+        <div class="faq-item">
+          <div class="faq-question">How can I request account and data deletion?</div>
+          <div class="faq-answer">Users can delete their account directly within the app via Profile &gt; Delete Account or by contacting us at <strong>ekinciengin@icloud.com</strong>. All personal data is deleted within 24 hours.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Yasal ve Güvenlik Belgeleri -->
+    <section class="card">
+      <h2>⚖️ Yasal Belgeler ve Gizlilik</h2>
+      <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 14px;">
+        Kişisel verilerinizin korunması ve güvenliği en yüksek önceliğimizdir.
+      </p>
+      <div class="links-grid">
+        <a class="btn-link" href="/api/privacy-policy" target="_blank">📄 Gizlilik Politikası (Privacy Policy)</a>
+        <a class="btn-link" href="/api/terms" target="_blank">📋 Kullanım Koşulları (Terms of Use)</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    &copy; 2026 Okul360 - Tüm Hakları Saklıdır. Destek URL: https://okul360.onrender.com
+  </footer>
+</body>
+</html>`;
+
+app.get(['/', '/support', '/destek'], (req, res) => {
+  res.set('Content-Type', 'text/html; charset=utf-8').send(SUPPORT_HTML);
+});
+
 // Dedicated Parent Login API
 app.post('/api/auth/parent-login', async (req, res, next) => {
   try {
-    const { phone } = req.body || {};
-    return await handleParentLogin(phone, res);
+    const { phone, password } = req.body || {};
+    return await handleParentLogin(phone, res, password);
   } catch (err) {
     return res.status(400).json({ success: false, message: 'Veli girişi başarısız: ' + (err.message || 'Bilinmeyen hata') });
   }
@@ -223,7 +581,7 @@ app.post('/api/auth/login', async (req, res, next) => {
     }
 
     if (role === 'parent') {
-      return await handleParentLogin(phone, res);
+      return await handleParentLogin(phone, res, password);
     }
 
     if (!username || !password) {
@@ -644,7 +1002,7 @@ app.get('/api/school/subscription', async (req, res) => {
 app.get('/api/students', async (req, res, next) => {
   try {
     const schoolId = getSchoolId(req);
-    const list = await db.Student.findAll({ where: { schoolId } });
+    const list = await db.Student.findAll({ where: { schoolId }, attributes: { exclude: ['parentPassword'] } });
     res.json(list);
   } catch (err) {
     return res.status(400).json({ success: false, message: 'Öğrenciler getirilemedi: ' + (err.message || 'Hata') });
@@ -710,7 +1068,8 @@ app.post('/api/students', async (req, res, next) => {
       prevReligiousEduDetail,
       healthAllergyInfo,
       additionalNotes,
-      referralSource
+      referralSource,
+      parentPassword
     } = req.body || {};
 
     const cleanName = String(name || '').trim();
@@ -728,6 +1087,17 @@ app.post('/api/students', async (req, res, next) => {
     const id = 'st_' + Math.random().toString(36).slice(2, 9);
     const parentPhone = cleanFatherPhone || cleanMotherPhone || cleanEmergency || '';
     const parentName = (fatherName ? `${fatherName} ${fatherSurname || ''}` : `${motherName || ''} ${motherSurname || ''}`).trim() || 'Veli';
+
+    let hashedParentPassword = null;
+    const rawParentPwd = String(parentPassword || '').trim();
+    if (rawParentPwd) {
+      if (rawParentPwd.length < 3) {
+        return res.status(400).json({ success: false, message: 'Veli şifresi en az 3 karakter olmalıdır!' });
+      }
+      hashedParentPassword = await bcrypt.hash(rawParentPwd, 10);
+    } else {
+      hashedParentPassword = await bcrypt.hash(PARENT_DEFAULT_PASSWORD, 10);
+    }
 
     const newStudent = await db.Student.create({
       id,
@@ -753,15 +1123,58 @@ app.post('/api/students', async (req, res, next) => {
       referralSource: referralSource || '',
       parentName: parentName,
       parentPhone: parentPhone,
+      parentPassword: hashedParentPassword,
       schoolId
     });
 
-    res.json({ success: true, student: newStudent });
+    const responseStudent = newStudent.toJSON ? newStudent.toJSON() : { ...newStudent };
+    delete responseStudent.parentPassword;
+
+    res.json({ success: true, student: responseStudent });
   } catch (err) {
     if (err.name === 'SequelizeValidationError') {
       return res.status(400).json({ success: false, message: 'Lütfen tüm alanları doğru formatta doldurunuz!' });
     }
     return res.status(400).json({ success: false, message: 'Öğrenci eklenemedi: ' + (err.message || 'Hata') });
+  }
+});
+
+// Reset / Set Parent Password by School Admin
+app.put('/api/students/:id/parent-password', async (req, res, next) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const { id } = req.params;
+    const { newPassword } = req.body || {};
+
+    const rawPwd = String(newPassword || '').trim();
+    if (!rawPwd || rawPwd.length < 3) {
+      return res.status(400).json({ success: false, message: 'Yeni veli şifresi en az 3 karakter olmalıdır!' });
+    }
+
+    const student = await db.Student.findOne({ where: { id, schoolId } });
+    if (!student) {
+      return res.status(404).json({ success: false, message: 'Öğrenci bulunamadı!' });
+    }
+
+    const hashed = await bcrypt.hash(rawPwd, 10);
+    student.parentPassword = hashed;
+    await student.save();
+
+    // Link sibling students with same parent phone
+    const linkedPhone = cleanPhone(student.parentPhone || student.motherPhone || student.fatherPhone);
+    if (linkedPhone) {
+      const allStudents = await db.Student.findAll({ where: { schoolId } });
+      for (const s of allStudents) {
+        if (s.id !== student.id && [s.parentPhone, s.motherPhone, s.fatherPhone, s.emergencyContact].some(p => cleanPhone(p) === linkedPhone)) {
+          s.parentPassword = hashed;
+          await s.save();
+        }
+      }
+    }
+
+    res.json({ success: true, message: 'Veli şifresi başarıyla güncellendi.' });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: 'Veli şifresi güncellenemedi: ' + (err.message || 'Hata') });
   }
 });
 

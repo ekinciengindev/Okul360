@@ -65,7 +65,7 @@ window.fetch = async function (url, options = {}) {
 const API_BASE = import.meta.env.VITE_API_URL || LIVE_API_URL;
 
 // Password Change Modal Component
-function PasswordChangeModal({ isOpen, onClose, userId, showToast }) {
+function PasswordChangeModal({ isOpen, onClose, userId, user, showToast }) {
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -79,10 +79,11 @@ function PasswordChangeModal({ isOpen, onClose, userId, showToast }) {
       return;
     }
     try {
-      const res = await fetch(`${API_BASE}/auth/change-password`, {
+      const isParent = user?.role === 'parent';
+      const res = await fetch(isParent ? `${API_BASE}/auth/parent-change-password` : `${API_BASE}/auth/change-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, oldPassword, newPassword })
+        body: JSON.stringify(isParent ? { phone: user.parentPhone, oldPassword, newPassword } : { userId, oldPassword, newPassword })
       });
       const data = await res.json();
       if (data.success) {
@@ -804,6 +805,7 @@ function MainApp() {
         isOpen={pwdModalOpen} 
         onClose={() => setPwdModalOpen(false)} 
         userId={user?.userId} 
+        user={user}
         showToast={showToast} 
       />
 
@@ -843,32 +845,36 @@ function MainApp() {
       )}
 
       {/* Floating Role Switcher Drawer */}
-      <button className="role-drawer-btn" onClick={() => setRoleDrawerOpen(!roleDrawerOpen)} title="Hızlı Rol Değiştirici">
-        <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" stroke="white" strokeWidth="2" fill="none"/></svg>
-      </button>
+      {import.meta.env.DEV && (
+        <>
+          <button className="role-drawer-btn" onClick={() => setRoleDrawerOpen(!roleDrawerOpen)} title="Hızlı Rol Değiştirici">
+            <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" stroke="white" strokeWidth="2" fill="none"/></svg>
+          </button>
 
-      <div className={`role-drawer ${roleDrawerOpen ? 'open' : ''}`}>
-        <h2>Hızlı Rol Değiştirici</h2>
-        <p style={{ fontSize: '11px', opacity: 0.7, lineHeight: 1.45, marginBottom: '20px' }}>
-          Sistemi farklı rollerle anında test etmek için aşağıdaki seçenekleri kullanabilirsiniz.
-        </p>
+          <div className={`role-drawer ${roleDrawerOpen ? 'open' : ''}`}>
+            <h2>Hızlı Rol Değiştirici</h2>
+            <p style={{ fontSize: '11px', opacity: 0.7, lineHeight: 1.45, marginBottom: '20px' }}>
+              Sistemi farklı rollerle anında test etmek için aşağıdaki seçenekleri kullanabilirsiniz.
+            </p>
 
-        <button className="role-opt" onClick={() => { setUser({ role: 'parent', parentPhone: '05349577969', studentId: 'st_alp', parentName: 'Engin Ekinci' }); setRoleDrawerOpen(false); }}>
-          👨 Veli Girişi (Alp Ekinci)
-        </button>
-        <button className="role-opt" onClick={() => { setUser({ role: 'teacher', teacherId: 't_ahmet', name: 'Dr. Ahmet Yılmaz', subject: 'Matematik' }); setRoleDrawerOpen(false); }}>
-          🧑‍🏫 Öğretmen (Dr. Ahmet Yılmaz)
-        </button>
-        <button className="role-opt" onClick={() => { setUser({ role: 'security', name: 'Kapı Güvenlik' }); setRoleDrawerOpen(false); }}>
-          👮 Güvenlik (Ana Kapı)
-        </button>
-        <button className="role-opt" onClick={() => { setUser({ role: 'admin', name: 'Okul Yöneticisi' }); setRoleDrawerOpen(false); }}>
-          🏛️ Yönetim Konsolu (Admin)
-        </button>
-        <button className="role-opt" onClick={() => { setUser({ role: 'superadmin', name: 'Sistem Süper Yöneticisi', username: 'superadmin' }); setRoleDrawerOpen(false); }} style={{ borderTop: '1px dashed rgba(255,255,255,0.2)', marginTop: '6px', paddingTop: '8px' }}>
-          👑 Süper Yönetici Paneli
-        </button>
-      </div>
+            <button className="role-opt" onClick={() => { setUser({ role: 'parent', parentPhone: '05349577969', studentId: 'st_alp', parentName: 'Engin Ekinci' }); setRoleDrawerOpen(false); }}>
+              👨 Veli Girişi (Alp Ekinci)
+            </button>
+            <button className="role-opt" onClick={() => { setUser({ role: 'teacher', teacherId: 't_ahmet', name: 'Dr. Ahmet Yılmaz', subject: 'Matematik' }); setRoleDrawerOpen(false); }}>
+              🧑‍🏫 Öğretmen (Dr. Ahmet Yılmaz)
+            </button>
+            <button className="role-opt" onClick={() => { setUser({ role: 'security', name: 'Kapı Güvenlik' }); setRoleDrawerOpen(false); }}>
+              👮 Güvenlik (Ana Kapı)
+            </button>
+            <button className="role-opt" onClick={() => { setUser({ role: 'admin', name: 'Okul Yöneticisi' }); setRoleDrawerOpen(false); }}>
+              🏛️ Yönetim Konsolu (Admin)
+            </button>
+            <button className="role-opt" onClick={() => { setUser({ role: 'superadmin', name: 'Sistem Süper Yöneticisi', username: 'superadmin' }); setRoleDrawerOpen(false); }} style={{ borderTop: '1px dashed rgba(255,255,255,0.2)', marginTop: '6px', paddingTop: '8px' }}>
+              👑 Süper Yönetici Paneli
+            </button>
+          </div>
+        </>
+      )}
 
       <div className="toast" id="toast">
         <span style={{ fontSize: '16px' }}>{toastAlert ? '⚠️' : '✨'}</span>
@@ -895,6 +901,7 @@ function RoleRouter({ user, dbState, fetchData, showToast, simTime, getActiveLes
             getActiveLessonInfo={getActiveLessonInfo}
             logOut={logOut}
             openDeleteModal={openDeleteModal}
+            openPasswordModal={openPasswordModal}
             openPrivacyModal={openPrivacyModal}
           />
         </div>
@@ -987,6 +994,10 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
         showToast('Lütfen geçerli bir 10 haneli cep telefonu numarası giriniz (örn: 05xx xxx xx xx)!', true);
         return;
       }
+      if (!password) {
+        showToast('Lütfen şifrenizi giriniz!', true);
+        return;
+      }
     } else {
       if (!username.trim()) {
         showToast('Lütfen kullanıcı adınızı giriniz!', true);
@@ -1048,7 +1059,7 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
       }
 
       const payload = activeTab === 'parent'
-        ? { role: 'parent', phone: phone.trim() }
+        ? { role: 'parent', phone: phone.trim(), password }
         : { role: staffRole, username: username.trim(), password };
 
       const res = await fetch(`${API_BASE}/auth/login`, {
@@ -1069,7 +1080,7 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
           localStorage.setItem('okul360_schoolId', data.schoolId);
         }
         setUser(data);
-        showToast(`Giriş Başarılı! Hoş geldiniz.`);
+        showToast(data.mustChangePassword ? 'Giriş başarılı! Güvenliğiniz için ŞİFRE butonundan şifrenizi değiştiriniz.' : `Giriş Başarılı! Hoş geldiniz.`);
       } else {
         showToast(data?.message || 'Giriş başarısız. Lütfen bilgilerinizi kontrol ediniz!', true);
       }
@@ -1133,6 +1144,7 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
 
               <form onSubmit={handleLogin} className="card" style={{ padding: '14px', margin: 0 }}>
                   {activeTab === 'parent' ? (
+                    <>
                     <div className="field">
                       <label>Kayıtlı Veli Telefonu *</label>
                       <input
@@ -1144,6 +1156,19 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
                       />
                       <small style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Okula bildirdiğiniz cep telefonu numaranız</small>
                     </div>
+                    <div className="field" style={{ marginTop: '10px' }}>
+                      <label>Şifre *</label>
+                      <input
+                        type="password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Şifreniz"
+                        autoComplete="current-password"
+                        required
+                      />
+                      <small style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Şifrenizi bilmiyorsanız okul idaresine başvurunuz</small>
+                    </div>
+                    </>
                   ) : (
                     <>
                       <div className="field">
@@ -1206,7 +1231,7 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
 /* =========================================================
    VELİ UYGULAMASI (PARENT APP)
 ========================================================= */
-function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLessonInfo, logOut, openDeleteModal, openPrivacyModal }) {
+function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLessonInfo, logOut, openPasswordModal, openDeleteModal, openPrivacyModal }) {
   const [activeTab, setActiveTab] = useState('home');
   const [chatMsg, setChatMsg] = useState('');
   const [typing, setTyping] = useState(false);
@@ -1620,6 +1645,7 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
           <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
             <button onClick={logOut} style={{ background: 'rgba(255,255,255,0.18)', border: 'none', color: '#fff', borderRadius: '6px', fontSize: '10px', padding: '4px 8px', cursor: 'pointer', fontWeight: '700' }}>ÇIKIŞ</button>
             <button onClick={openPrivacyModal} style={{ background: 'rgba(255,255,255,0.18)', border: 'none', color: '#fff', borderRadius: '6px', fontSize: '10px', padding: '4px 8px', cursor: 'pointer', fontWeight: '700' }}>GİZLİLİK</button>
+            <button onClick={openPasswordModal} style={{ background: 'rgba(255,255,255,0.18)', border: 'none', color: '#fff', borderRadius: '6px', fontSize: '10px', padding: '4px 8px', cursor: 'pointer', fontWeight: '700' }}>ŞİFRE</button>
             <button onClick={openDeleteModal} style={{ background: 'rgba(220,38,38,0.5)', border: 'none', color: '#fff', borderRadius: '6px', fontSize: '10px', padding: '4px 8px', cursor: 'pointer', fontWeight: '700' }}>HESABIMI SİL</button>
           </div>
           <span className="role-badge" style={{ position: 'static' }}>Velisi</span>
@@ -2973,6 +2999,7 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
   const [stFatherSurname, setStFatherSurname] = useState('');
   const [stFatherJob, setStFatherJob] = useState('');
   const [stFatherPhone, setStFatherPhone] = useState('');
+  const [stParentPassword, setStParentPassword] = useState('123');
 
   const [stEmergencyContact, setStEmergencyContact] = useState('');
   const [stPrevReligiousEdu, setStPrevReligiousEdu] = useState('Hayır');
@@ -3186,7 +3213,8 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
           prevReligiousEduDetail: stPrevReligiousEduDetail.trim(),
           healthAllergyInfo: stHealthAllergyInfo.trim(),
           additionalNotes: stAdditionalNotes.trim(),
-          referralSource: stReferralSource.trim()
+          referralSource: stReferralSource.trim(),
+          parentPassword: stParentPassword.trim() || '123'
         })
       });
 
@@ -3213,6 +3241,7 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
       setStFatherSurname('');
       setStFatherJob('');
       setStFatherPhone('');
+      setStParentPassword('123');
       setStEmergencyContact('');
       setStPrevReligiousEdu('Hayır');
       setStPrevReligiousEduDetail('');
@@ -3221,12 +3250,38 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
       setStReferralSource('');
       
       fetchData();
-      showToast('Öğrenci ve veli bilgileri başarıyla kaydedildi.');
+      showToast('Öğrenci ve veli şifresi başarıyla kaydedildi.');
     } catch (e) {
       console.error(e);
       showToast('Kayıt oluşturulurken bağlantı hatası meydana geldi!', true);
     } finally {
       setIsAddingStudent(false);
+    }
+  };
+
+  const handleResetParentPassword = async (student) => {
+    const defaultVal = '123';
+    const inputPwd = window.prompt(`"${student.name} ${student.surname || ''}" öğrencisinin velisi için yeni mobil giriş şifresi belirleyiniz:`, defaultVal);
+    if (inputPwd === null) return; // İptal edildi
+    const trimmed = inputPwd.trim();
+    if (!trimmed || trimmed.length < 3) {
+      showToast('Veli şifresi en az 3 karakter olmalıdır!', true);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/students/${student.id}/parent-password`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword: trimmed })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(`Veli şifresi başarıyla güncellendi: "${trimmed}"`);
+      } else {
+        showToast(data?.message || 'Veli şifresi güncellenemedi!', true);
+      }
+    } catch (err) {
+      showToast('Şifre güncellenirken sunucu hatası oluştu!', true);
     }
   };
 
@@ -3575,6 +3630,26 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
                     <div className="field" style={{ marginTop: '6px' }}><label>Telefon Numarası</label><input type="text" value={stFatherPhone} onChange={(e) => setStFatherPhone(e.target.value)} placeholder="05xx xxx xx xx" /></div>
                   </div>
                 </div>
+
+                {/* Veli Mobil Giriş Şifresi Belirleme */}
+                <div style={{ marginTop: '12px', padding: '10px 12px', background: 'rgba(37, 99, 235, 0.06)', borderRadius: '10px', border: '1px dashed var(--accent)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                    <label style={{ margin: 0, fontWeight: '700', color: 'var(--accent)', fontSize: '13px' }}>
+                      🔑 Veli Mobil Giriş Şifresi *
+                    </label>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Varsayılan: 123</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={stParentPassword}
+                    onChange={(e) => setStParentPassword(e.target.value)}
+                    placeholder="Şifre belirleyiniz (Örn: 123456 veya 123)"
+                    style={{ background: 'var(--surface)', fontWeight: '600' }}
+                  />
+                  <small style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
+                    Velinin Okul360 uygulamasına giriş yaparken kullanacağı şifredir. Veli daha sonra profilinden şifresini değiştirebilir.
+                  </small>
+                </div>
               </div>
 
               {/* Acil Durum ve Ek Sorular */}
@@ -3638,6 +3713,7 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
                     <th>Sınıf</th>
                     <th>Veli İletişim</th>
                     <th>Telefon</th>
+                    <th style={{ textAlign: 'center' }}>Veli Şifresi</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3654,6 +3730,17 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
                       <td><span className="pill brass">{s.className}</span></td>
                       <td>{s.parentName}</td>
                       <td className="mono">{s.parentPhone}</td>
+                      <td style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          onClick={() => handleResetParentPassword(s)}
+                          className="btn btn-sm btn-outline"
+                          style={{ fontSize: '11px', padding: '3px 8px' }}
+                          title="Velinin şifresini güncelle veya sıfırla"
+                        >
+                          🔑 Şifre Belirle
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
