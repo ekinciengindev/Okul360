@@ -42,18 +42,19 @@ export default function UpgradeModal({ isOpen, onClose, subscription }) {
       backgroundColor: 'rgba(15, 23, 42, 0.75)',
       backdropFilter: 'blur(6px)',
       display: 'flex',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       justifyContent: 'center',
       zIndex: 99999,
-      padding: '16px'
+      padding: '20px 12px 60px',
+      overflowY: 'auto',
+      WebkitOverflowScrolling: 'touch'
     }}>
       <div style={{
         backgroundColor: '#FFFFFF',
         borderRadius: '24px',
         width: '100%',
         maxWidth: '520px',
-        maxHeight: '90vh',
-        overflowY: 'auto',
+        margin: 'auto 0',
         boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
         border: '1px solid #E2E8F0',
         display: 'flex',

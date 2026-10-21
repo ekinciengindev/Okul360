@@ -106,12 +106,14 @@ function PasswordChangeModal({ isOpen, onClose, userId, user, showToast }) {
       top: 0, left: 0, right: 0, bottom: 0,
       background: 'rgba(0,0,0,0.6)',
       display: 'flex',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       justifyContent: 'center',
       zIndex: 1100,
-      padding: '20px'
+      padding: '20px 12px 60px',
+      overflowY: 'auto',
+      WebkitOverflowScrolling: 'touch'
     }}>
-      <div className="card" style={{ width: '100%', maxWidth: '360px', margin: 0, background: '#fff', borderRadius: '16px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}>
+      <div className="card" style={{ width: '100%', maxWidth: '360px', margin: 'auto 0', background: '#fff', borderRadius: '16px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <h3 style={{ margin: 0, fontSize: '18px', color: 'var(--primary)' }}>Şifre Değiştir</h3>
           <button onClick={onClose} style={{ background: 'none', border: 'none', fontSize: '24px', cursor: 'pointer', color: 'var(--text-muted)' }}>&times;</button>
@@ -183,12 +185,14 @@ function AccountDeleteModal({ isOpen, onClose, user, logOut, showToast }) {
       top: 0, left: 0, right: 0, bottom: 0,
       background: 'rgba(0,0,0,0.65)',
       display: 'flex',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       justifyContent: 'center',
       zIndex: 1100,
-      padding: '20px'
+      padding: '20px 12px 60px',
+      overflowY: 'auto',
+      WebkitOverflowScrolling: 'touch'
     }}>
-      <div className="card" style={{ width: '100%', maxWidth: '380px', margin: 0, background: '#fff', borderRadius: '16px', borderTop: '4px solid var(--error)' }}>
+      <div className="card" style={{ width: '100%', maxWidth: '380px', margin: 'auto 0', background: '#fff', borderRadius: '16px', borderTop: '4px solid var(--error)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
           <h3 style={{ margin: 0, fontSize: '18px', color: 'var(--error)' }}>⚠️ Hesabımı Sil</h3>
           <button onClick={onClose} style={{ background: 'none', border: 'none', fontSize: '24px', cursor: 'pointer', color: 'var(--text-muted)' }}>&times;</button>
@@ -234,12 +238,14 @@ function PrivacyPolicyModal({ isOpen, onClose }) {
       top: 0, left: 0, right: 0, bottom: 0,
       background: 'rgba(0,0,0,0.65)',
       display: 'flex',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       justifyContent: 'center',
       zIndex: 1100,
-      padding: '20px'
+      padding: '20px 12px 60px',
+      overflowY: 'auto',
+      WebkitOverflowScrolling: 'touch'
     }}>
-      <div className="card" style={{ width: '100%', maxWidth: '520px', maxHeight: '85vh', overflowY: 'auto', margin: 0, background: '#fff', borderRadius: '16px' }}>
+      <div className="card" style={{ width: '100%', maxWidth: '520px', margin: 'auto 0', background: '#fff', borderRadius: '16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
           <h3 style={{ margin: 0, fontSize: '17px', color: 'var(--primary)' }}>{policy ? policy.title : 'Gizlilik Politikası'}</h3>
           <button onClick={onClose} style={{ background: 'none', border: 'none', fontSize: '24px', cursor: 'pointer', color: 'var(--text-muted)' }}>&times;</button>
@@ -437,7 +443,18 @@ class ErrorBoundary extends React.Component {
 }
 
 function MainApp() {
-  const [user, setUser] = useState(null); // { role, details }
+  const [user, setUser] = useState(() => {
+    try {
+      const remember = localStorage.getItem('okul360_remember_me');
+      const savedUser = localStorage.getItem('okul360_saved_user');
+      if (remember === 'true' && savedUser) {
+        return JSON.parse(savedUser);
+      }
+    } catch (e) {
+      console.warn('[Okul360] Otomatik giriş hatası:', e);
+    }
+    return null;
+  });
   const [toastMsg, setToastMsg] = useState('');
   const [toastAlert, setToastAlert] = useState(false);
   const [now, setNow] = useState(new Date());
@@ -678,6 +695,10 @@ function MainApp() {
     setUser(null);
     prevPickupsRef.current = [];
     setActiveNotification(null);
+    try {
+      localStorage.removeItem('okul360_saved_user');
+      localStorage.setItem('okul360_remember_me', 'false');
+    } catch (e) {}
     showToast('Oturum kapatıldı.');
   };
 
@@ -977,11 +998,12 @@ export default function App() {
    LOGIN SCREEN COMPONENT
 ========================================================= */
 function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
-  const [activeTab, setActiveTab] = useState('parent'); // parent, staff, register
-  const [phone, setPhone] = useState(''); // User phone
-  const [username, setUsername] = useState('');
+  const [activeTab, setActiveTab] = useState(() => localStorage.getItem('okul360_saved_tab') || 'parent'); // parent, staff
+  const [phone, setPhone] = useState(() => localStorage.getItem('okul360_saved_phone') || '');
+  const [username, setUsername] = useState(() => localStorage.getItem('okul360_saved_username') || '');
   const [password, setPassword] = useState('');
-  const [staffRole, setStaffRole] = useState('admin'); // teacher, security, admin
+  const [staffRole, setStaffRole] = useState(() => localStorage.getItem('okul360_saved_role') || 'admin'); // teacher, security, admin, superadmin
+  const [rememberMe, setRememberMe] = useState(() => localStorage.getItem('okul360_remember_me') !== 'false');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleLogin = async (e) => {
@@ -1049,6 +1071,16 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
         }
 
         if (data && data.success) {
+          if (rememberMe) {
+            localStorage.setItem('okul360_remember_me', 'true');
+            localStorage.setItem('okul360_saved_user', JSON.stringify(data));
+            localStorage.setItem('okul360_saved_tab', 'staff');
+            localStorage.setItem('okul360_saved_username', username.trim());
+            localStorage.setItem('okul360_saved_role', 'superadmin');
+          } else {
+            localStorage.setItem('okul360_remember_me', 'false');
+            localStorage.removeItem('okul360_saved_user');
+          }
           setUser(data);
           showToast('Süper Yönetici Girişi Başarılı!');
           return;
@@ -1079,6 +1111,20 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
         if (data.schoolId) {
           localStorage.setItem('okul360_schoolId', data.schoolId);
         }
+        if (rememberMe) {
+          localStorage.setItem('okul360_remember_me', 'true');
+          localStorage.setItem('okul360_saved_user', JSON.stringify(data));
+          localStorage.setItem('okul360_saved_tab', activeTab);
+          if (activeTab === 'parent') {
+            localStorage.setItem('okul360_saved_phone', phone.trim());
+          } else {
+            localStorage.setItem('okul360_saved_username', username.trim());
+            localStorage.setItem('okul360_saved_role', staffRole);
+          }
+        } else {
+          localStorage.setItem('okul360_remember_me', 'false');
+          localStorage.removeItem('okul360_saved_user');
+        }
         setUser(data);
         showToast(data.mustChangePassword ? 'Giriş başarılı! Güvenliğiniz için ŞİFRE butonundan şifrenizi değiştiriniz.' : `Giriş Başarılı! Hoş geldiniz.`);
       } else {
@@ -1100,8 +1146,8 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
             <span className="mono">09:41</span>
             <span>LTE 🔋</span>
           </div>
-          <div className="phone-body" style={{ justifyContent: 'center' }}>
-            <div className="login-screen" style={{ maxHeight: '90%', overflowY: 'auto', padding: '10px 15px' }}>
+          <div className="phone-body" style={{ justifyContent: 'flex-start', overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '16px 16px 80px' }}>
+            <div className="login-screen" style={{ width: '100%', maxWidth: '380px', margin: 'auto', padding: '16px 6px 40px' }}>
               <h2 className="display" style={{ fontSize: '24px', color: 'var(--primary)', margin: '0 0 4px', textAlign: 'center' }}>Okul360 Portal</h2>
               <p style={{ color: 'var(--text-muted)', fontSize: '12px', margin: '0 0 16px', textAlign: 'center' }}>Premium Takip Sistemi</p>
 
@@ -1142,7 +1188,7 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
                 </button>
               </div>
 
-              <form onSubmit={handleLogin} className="card" style={{ padding: '14px', margin: 0 }}>
+              <form onSubmit={handleLogin} className="card" style={{ padding: '16px', margin: 0, boxShadow: '0 8px 24px rgba(15,23,42,0.08)' }}>
                   {activeTab === 'parent' ? (
                     <>
                     <div className="field">
@@ -1202,16 +1248,39 @@ function LoginScreen({ setUser, showToast, dbState, openPrivacyModal }) {
                       </div>
                     </>
                   )}
+
+                  {/* BENİ HATIRLA (REMEMBER ME) CHECKBOX */}
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginTop: '14px',
+                    padding: '8px 10px',
+                    background: 'var(--surface-2)',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border)'
+                  }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', color: 'var(--text)', userSelect: 'none', margin: 0, fontWeight: '600' }}>
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        style={{ width: '18px', height: '18px', accentColor: '#B45309', cursor: 'pointer' }}
+                      />
+                      <span>🔒 Beni Hatırla (Oturumu Açık Tut)</span>
+                    </label>
+                  </div>
+
                   <button
                     type="submit"
                     className="btn btn-accent"
-                    style={{ marginTop: '12px', width: '100%', opacity: isSubmitting ? 0.7 : 1 }}
+                    style={{ marginTop: '14px', width: '100%', padding: '12px', fontSize: '15px', fontWeight: '700', opacity: isSubmitting ? 0.7 : 1 }}
                     disabled={isSubmitting}
                   >
-                    {isSubmitting ? 'Bağlanılıyor...' : 'Bağlan'}
+                    {isSubmitting ? 'Bağlanılıyor...' : 'Giriş Yap'}
                   </button>
                 </form>
-              <div style={{ marginTop: '14px', textAlign: 'center' }}>
+              <div style={{ marginTop: '16px', textAlign: 'center' }}>
                 <button
                   type="button"
                   onClick={openPrivacyModal}
@@ -3365,7 +3434,7 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
   const presentCount = dbState.attendance.filter(a => a.date === today && a.status === 'geldi').length;
 
   return (
-    <div className="admin-panel">
+    <div className="admin-panel" style={{ paddingBottom: '120px' }}>
       <div className="admin-header-bar">
         <div className="admin-header-title">
           <h2 className="display" style={{ margin: 0, fontSize: '22px', color: 'var(--primary)' }}>Okul Yönetim Konsolu</h2>

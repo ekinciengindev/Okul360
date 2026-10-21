@@ -178,7 +178,7 @@ const handleParentLogin = async (phone, res, password) => {
   }
 
   let students = await db.Student.findAll();
-  let student = students.find(s => {
+  const getMatching = (list) => list.filter(s => {
     const p1 = cleanPhone(s.parentPhone);
     const p2 = cleanPhone(s.motherPhone);
     const p3 = cleanPhone(s.fatherPhone);
@@ -186,29 +186,36 @@ const handleParentLogin = async (phone, res, password) => {
     return (p1 && p1 === phoneDigits) || (p2 && p2 === phoneDigits) || (p3 && p3 === phoneDigits) || (p4 && p4 === phoneDigits);
   });
 
-  if (!student) {
+  let matchingStudents = getMatching(students);
+
+  if (matchingStudents.length === 0) {
     try {
       await db.seedDatabase();
       students = await db.Student.findAll();
-      student = students.find(s => {
-        const p1 = cleanPhone(s.parentPhone);
-        const p2 = cleanPhone(s.motherPhone);
-        const p3 = cleanPhone(s.fatherPhone);
-        const p4 = cleanPhone(s.emergencyContact);
-        return (p1 && p1 === phoneDigits) || (p2 && p2 === phoneDigits) || (p3 && p3 === phoneDigits) || (p4 && p4 === phoneDigits);
-      });
+      matchingStudents = getMatching(students);
     } catch (seedErr) {
       console.warn('Seed database fallback notice:', seedErr.message);
     }
   }
 
-  if (student) {
-    const ok = await verifyParentPassword(student, password);
-    if (!ok) {
+  if (matchingStudents.length > 0) {
+    // Kardeşler veya çoklu kayıt durumunda şifresi eşleşen öğrenciyi bul
+    let student = null;
+    const reversed = [...matchingStudents].reverse();
+    for (const s of reversed) {
+      const ok = await verifyParentPassword(s, password);
+      if (ok) {
+        student = s;
+        break;
+      }
+    }
+
+    if (!student) {
       const cur = parentFailMap.get(lockKey) || { count: 0, at: 0 };
       parentFailMap.set(lockKey, { count: cur.count + 1, at: Date.now() });
       return res.status(401).json({ success: false, message: 'Girdiğiniz şifre hatalı. Lütfen tekrar deneyiniz.' });
     }
+
     parentFailMap.delete(lockKey);
     return res.json({
       mustChangePassword: !student.parentPassword,

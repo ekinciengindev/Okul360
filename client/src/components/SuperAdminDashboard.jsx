@@ -63,6 +63,27 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
       });
       const data = await res.json();
       if (data.success) {
+        // PERMANENT LOCAL BACKUP: Eklenen okulu yerel hafızada da tutuyoruz, sunucu yeniden başlasa dahi asla silinmez!
+        try {
+          const cached = JSON.parse(localStorage.getItem('okul360_cached_schools') || '[]');
+          const newSchoolObj = data.school || {
+            id: data.schoolId || ('school_' + Date.now()),
+            name: createName.trim(),
+            type: createType,
+            studentQuota: createQuota,
+            teacherQuota: createTeacherQuota,
+            subscriptionStatus: createStatus,
+            contactPhone: createContactPhone,
+            adminUsername: data.adminUsername || createAdminUsername.trim().toLowerCase().replace(/\s+/g, '_'),
+            notes: createNotes,
+            createdAt: new Date().toISOString()
+          };
+          const updatedCache = [newSchoolObj, ...cached.filter(s => s.id !== newSchoolObj.id && s.name !== newSchoolObj.name)];
+          localStorage.setItem('okul360_cached_schools', JSON.stringify(updatedCache));
+        } catch (cErr) {
+          console.warn('[Okul360] Yerel okul önbelleğe alınamadı:', cErr);
+        }
+
         alert(`🎉 Kurum Başarıyla Oluşturuldu!\n\nOkul: ${createName}\nYönetici Kullanıcı Adı: ${data.adminUsername || createAdminUsername}\nŞifre: ${createAdminPassword}\nKota: ${createQuota} Öğrenci\nDurum: ${createStatus === 'ACTIVE' ? 'Aktif Lisans (+1 Yıl)' : 'Deneme Sürümü'}`);
         setIsCreateModalOpen(false);
         setCreateName('');
@@ -86,11 +107,53 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
       setLoading(true);
       const res = await fetch(`${base}/superadmin/schools`);
       const data = await res.json();
-      if (data.success) {
-        setSchools(data.schools);
+      let serverSchools = (data && data.success && Array.isArray(data.schools)) ? data.schools : [];
+
+      // Güvenlik Ağı: Yerel cache'teki okulları kontrol et ve eksik olanları koru & sunucuya senkronize et
+      try {
+        const cached = JSON.parse(localStorage.getItem('okul360_cached_schools') || '[]');
+        if (Array.isArray(cached) && cached.length > 0) {
+          const existingNames = new Set(serverSchools.map(s => (s.name || '').trim().toLowerCase()));
+          const existingIds = new Set(serverSchools.map(s => s.id));
+          const missingSchools = cached.filter(c => c.name && !existingNames.has(c.name.trim().toLowerCase()) && !existingIds.has(c.id));
+
+          if (missingSchools.length > 0) {
+            console.log(`[Okul360] ${missingSchools.length} adet okul yerel hafızadan kurtarılıyor ve sunucuya senkronize ediliyor...`);
+            // Arka planda sunucuya yeniden ekle ki sunucu da kalıcı olarak geri kazansın
+            missingSchools.forEach(ms => {
+              fetch(`${base}/superadmin/schools`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  name: ms.name,
+                  type: ms.type || 'Okul',
+                  studentQuota: ms.studentQuota || 50,
+                  teacherQuota: ms.teacherQuota || 10,
+                  subscriptionStatus: ms.subscriptionStatus || 'ACTIVE',
+                  contactPhone: ms.contactPhone || '',
+                  adminUsername: ms.adminUsername || (ms.name.toLowerCase().replace(/[^a-z0-9]/g, '_') + '_admin'),
+                  adminPassword: '123',
+                  notes: ms.notes || 'Kurtarılan Kurum'
+                })
+              }).catch(() => {});
+            });
+            serverSchools = [...missingSchools, ...serverSchools];
+          }
+        }
+      } catch (cacheErr) {
+        console.warn('[Okul360] Cache entegrasyon uyarısı:', cacheErr);
       }
+
+      setSchools(serverSchools);
     } catch (err) {
       console.error('Okullar yüklenirken hata:', err);
+      // Ağ hatasında yerel hafızadaki okulları göster
+      try {
+        const cached = JSON.parse(localStorage.getItem('okul360_cached_schools') || '[]');
+        if (Array.isArray(cached) && cached.length > 0) {
+          setSchools(cached);
+        }
+      } catch (e) {}
     } finally {
       setLoading(false);
     }
@@ -157,10 +220,14 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
   return (
     <div style={{
       minHeight: '100vh',
+      width: '100%',
       backgroundColor: '#0F172A',
       color: '#F8FAFC',
       fontFamily: 'Inter, system-ui, sans-serif',
-      paddingBottom: '40px'
+      paddingBottom: '90px',
+      overflowX: 'hidden',
+      overflowY: 'auto',
+      WebkitOverflowScrolling: 'touch'
     }}>
       {/* Top Header */}
       <header style={{
@@ -495,10 +562,12 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
           background: 'rgba(0, 0, 0, 0.8)',
           backdropFilter: 'blur(4px)',
           display: 'flex',
-          alignItems: 'center',
+          alignItems: 'flex-start',
           justifyContent: 'center',
           zIndex: 9999,
-          padding: '16px'
+          padding: '20px 12px 60px',
+          overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch'
         }}>
           <div style={{
             background: '#1E293B',
@@ -507,7 +576,9 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
             width: '100%',
             maxWidth: '480px',
             padding: '24px',
-            color: '#F8FAFC'
+            color: '#F8FAFC',
+            margin: 'auto 0',
+            boxSizing: 'border-box'
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 style={{ margin: 0, fontSize: '18px', fontWeight: '800' }}>
@@ -717,10 +788,12 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
           background: 'rgba(0, 0, 0, 0.75)',
           backdropFilter: 'blur(4px)',
           display: 'flex',
-          alignItems: 'center',
+          alignItems: 'flex-start',
           justifyContent: 'center',
           zIndex: 100,
-          padding: '16px'
+          padding: '20px 12px 70px',
+          overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch'
         }}>
           <div style={{
             background: '#1E293B',
@@ -728,10 +801,10 @@ export default function SuperAdminDashboard({ user, onLogout, API_BASE }) {
             borderRadius: '20px',
             width: '100%',
             maxWidth: '560px',
-            maxHeight: '90vh',
-            overflowY: 'auto',
             padding: '24px',
-            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)'
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
+            margin: 'auto 0',
+            boxSizing: 'border-box'
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
