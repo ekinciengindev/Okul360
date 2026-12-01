@@ -1237,12 +1237,18 @@ app.get('/api/teachers', async (req, res, next) => {
 app.post('/api/teachers', async (req, res, next) => {
   try {
     const schoolId = getSchoolId(req);
-    const { name, subject } = req.body || {};
+    const { name, subject, password } = req.body || {};
     if (!name || !subject) {
       return res.status(400).json({ success: false, message: 'Öğretmen adı ve branşı zorunludur!' });
     }
-    const username = name.split(' ')[0].toLowerCase() + String(Math.floor(10 + Math.random() * 90));
-    const hashedPassword = await bcrypt.hash('123', 10);
+    const baseUsername = normalizeUsername(name).replace(/[^a-z0-9]/g, '') || 'ogretmen';
+    let username = baseUsername;
+    let suffix = 2;
+    while (await db.User.findOne({ where: { username } })) {
+      username = `${baseUsername}${suffix++}`;
+    }
+    const rawPassword = password && String(password).trim() ? String(password).trim() : '123';
+    const hashedPassword = await bcrypt.hash(rawPassword, 10);
     const newTeacher = await db.User.create({
       role: 'teacher',
       name,
@@ -1251,7 +1257,7 @@ app.post('/api/teachers', async (req, res, next) => {
       password: hashedPassword,
       schoolId
     });
-    res.json({ success: true, teacher: newTeacher });
+    res.json({ success: true, teacher: newTeacher, defaultPassword: rawPassword });
   } catch (err) {
     return res.status(400).json({ success: false, message: 'Öğretmen eklenemedi: ' + (err.message || 'Hata') });
   }
