@@ -16,6 +16,7 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 5000;
 
 const allowedOrigins = [
@@ -91,11 +92,32 @@ const normalizeUsername = (username) => {
     .replace(/[^a-z0-9_.-]/g, '');
 };
 
-// Ensure uploads directory exists
-const uploadDir = path.join(__dirname, 'uploads');
+// Health Check Endpoint (Render & Uptime monitoring)
+app.get('/api/health', async (req, res) => {
+  try {
+    await db.sequelize.authenticate();
+    res.status(200).json({
+      status: 'ok',
+      db: 'connected',
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    res.status(503).json({
+      status: 'error',
+      db: 'disconnected',
+      message: err.message
+    });
+  }
+});
+
+// Ensure uploads directory exists (supports persistent disk via UPLOAD_DIR)
+const uploadDir = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
+console.log(`[Okul360] Upload dizini: ${uploadDir}`);
 
 // Serve uploaded files statically
 app.use('/uploads', express.static(uploadDir));
@@ -2237,11 +2259,33 @@ app.use((err, req, res, next) => {
 // Init database and Start Server
 if (require.main === module) {
   db.initDb().then(() => {
-    app.listen(PORT, '0.0.0.0', () => {
+    const server = app.listen(PORT, '0.0.0.0', () => {
       console.log(`Okul360 Server is running on port ${PORT} (0.0.0.0)`);
     });
+
+    const gracefulShutdown = async (signal) => {
+      console.log(`[Okul360] ${signal} sinyali alındı, sunucu güvenli şekilde kapatılıyor...`);
+      server.close(async () => {
+        try {
+          await db.sequelize.close();
+          console.log('[Okul360] Veritabanı bağlantıları temizce kapatıldı.');
+          process.exit(0);
+        } catch (err) {
+          console.error('[Okul360] Veritabanı kapatılırken hata:', err);
+          process.exit(1);
+        }
+      });
+      setTimeout(() => {
+        console.error('[Okul360] Zorla kapatılıyor (zaman aşımı).');
+        process.exit(1);
+      }, 10000).unref();
+    };
+
+    process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+    process.on('SIGINT', () => gracefulShutdown('SIGINT'));
   }).catch(err => {
     console.error('Sunucu başlatılamadı:', err);
+    process.exit(1);
   });
 }
 

@@ -3,21 +3,43 @@ const path = require('path');
 const os = require('os');
 const bcrypt = require('bcryptjs');
 
-const isPg = process.env.DATABASE_URL || process.env.DB_DIALECT === 'postgres';
+const isProduction = process.env.NODE_ENV === 'production';
+const isPg = Boolean(process.env.DATABASE_URL || process.env.DB_DIALECT === 'postgres');
 let sequelize;
 
+const pgPoolConfig = {
+  max: parseInt(process.env.DB_POOL_MAX || '10', 10),
+  min: parseInt(process.env.DB_POOL_MIN || '2', 10),
+  acquire: 30000,
+  idle: 10000,
+  evict: 1000
+};
+
 if (process.env.DATABASE_URL) {
-  const isLocal = process.env.DATABASE_URL.includes('localhost') || process.env.DATABASE_URL.includes('127.0.0.1');
-  const isSSL = process.env.DB_SSL === 'true' || process.env.DATABASE_URL.includes('sslmode=require') || (!isLocal && process.env.DB_SSL !== 'false');
-  sequelize = new Sequelize(process.env.DATABASE_URL, {
-    dialect: 'postgres',
-    protocol: 'postgres',
-    dialectOptions: isSSL ? {
+  const dbUrl = process.env.DATABASE_URL;
+  const isLocal = dbUrl.includes('localhost') || dbUrl.includes('127.0.0.1');
+  const isRenderInternal = /@dpg-[^./@]+\//.test(dbUrl);
+  const isSSL =
+    process.env.DB_SSL === 'true' ||
+    dbUrl.includes('sslmode=require') ||
+    (!isLocal && !isRenderInternal && process.env.DB_SSL !== 'false');
+
+  const dialectOptions = {
+    keepAlive: true,
+    ...(isSSL ? {
       ssl: {
         require: true,
         rejectUnauthorized: false
       }
-    } : {},
+    } : {})
+  };
+
+  sequelize = new Sequelize(dbUrl, {
+    dialect: 'postgres',
+    protocol: 'postgres',
+    dialectOptions,
+    pool: pgPoolConfig,
+    retry: { max: 3 },
     logging: false
   });
 } else if (process.env.DB_DIALECT === 'postgres') {
@@ -29,10 +51,18 @@ if (process.env.DATABASE_URL) {
       host: process.env.DB_HOST || 'localhost',
       port: process.env.DB_PORT || 5432,
       dialect: 'postgres',
+      dialectOptions: { keepAlive: true },
+      pool: pgPoolConfig,
+      retry: { max: 3 },
       logging: false
     }
   );
 } else {
+  if (isProduction && process.env.ALLOW_SQLITE_IN_PRODUCTION !== 'true') {
+    throw new Error(
+      '[KRİTİK GÜVENLİK KİLİDİ] Üretim ortamında (NODE_ENV=production) DATABASE_URL tanımlı değil! Veri kaybını önlemek için geçici SQLite başlatılmadı.'
+    );
+  }
   const dbStorage = process.env.DB_STORAGE || path.join(__dirname, 'okul360.sqlite');
   sequelize = new Sequelize({
     dialect: 'sqlite',
@@ -598,30 +628,33 @@ const ensureParentPasswordColumn = async () => {
 const initDb = async () => {
   try {
     await sequelize.authenticate();
-    console.log('SQL Veritabanı bağlantısı başarıyla kuruldu.');
-    
-    // Sync models to database with fallback
-    try {
-      await sequelize.sync({ alter: true });
-    } catch (syncErr) {
-      console.warn('Sync alter uyarısı, standart sync kullanılıyor:', syncErr.message);
+    console.log(`SQL Veritabanı bağlantısı başarıyla kuruldu (${isPg ? 'PostgreSQL' : 'SQLite'}).`);
+
+    // Üretimde mevcut veriyi korumak için alter: true çalıştırılmaz; yalnızca eksik tablolar oluşturulur.
+    if (isProduction) {
+      await sequelize.sync();
+    } else {
       try {
+        await sequelize.sync({ alter: true });
+      } catch (syncErr) {
+        console.warn('Sync alter uyarısı, standart sync kullanılıyor:', syncErr.message);
         await sequelize.sync();
-      } catch (err2) {
-        console.error('Sequelize sync hatası (sunucu çalışmaya devam ediyor):', err2.message || err2);
       }
     }
 
     await ensureParentPasswordColumn();
-    
-    // Seed initial mock values
+
+    // Seed initial mock values (yalnızca ilgili tablolar boşsa eklenir, mevcut veriye dokunmaz)
     try {
       await seedDatabase();
     } catch (seedErr) {
       console.error('Seed veritabanı hatası:', seedErr.message || seedErr);
     }
   } catch (error) {
-    console.error('Veritabanı başlatma hatası (sunucu çalışmaya devam ediyor):', error.message || error);
+    console.error('Veritabanı başlatma hatası:', error.message || error);
+    if (isProduction) {
+      throw error;
+    }
   }
 };
 
