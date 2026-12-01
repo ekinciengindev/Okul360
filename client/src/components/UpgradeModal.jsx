@@ -1,9 +1,6 @@
-import React, { useState } from 'react';
+import React from 'react';
 
 export default function UpgradeModal({ isOpen, onClose, subscription }) {
-  const [showBankInfo, setShowBankInfo] = useState(false);
-  const [copied, setCopied] = useState(false);
-
   if (!isOpen) return null;
 
   const schoolName = subscription?.schoolName || 'Kurumunuz';
@@ -19,18 +16,6 @@ export default function UpgradeModal({ isOpen, onClose, subscription }) {
   
   const defaultMessage = `Merhaba, ${schoolName} için Okul360 yıllık kurumsal lisans ve öğrenci kotası teklifi almak istiyoruz.`;
   const whatsappUrl = `https://wa.me/${internationalPhone}?text=${encodeURIComponent(defaultMessage)}`;
-
-  const iban = subscription?.bankInfo?.iban || 'TR12 0001 0000 0000 0000 0000 00';
-  const accountHolder = subscription?.bankInfo?.accountHolder || 'Engin Ekinci / Okul360 Yazılım Hizmetleri';
-  const bankName = subscription?.bankInfo?.bankName || 'Ziraat Bankası / Garanti BBVA';
-
-  const handleCopyIban = () => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(iban);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    }
-  };
 
   return (
     <div style={{
@@ -221,81 +206,6 @@ export default function UpgradeModal({ isOpen, onClose, subscription }) {
               <span>📞</span>
               Müşteri Temsilcisini Ara ({phone})
             </a>
-          </div>
-
-          {/* Bank Wire / EFT Collapse Toggle */}
-          <div style={{ marginTop: '12px', borderTop: '1px solid #E2E8F0', paddingTop: '14px' }}>
-            <button
-              onClick={() => setShowBankInfo(!showBankInfo)}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#2563EB',
-                fontWeight: '600',
-                fontSize: '13px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: 0,
-                width: '100%',
-                justifyContent: 'center'
-              }}
-            >
-              <span>🏦</span>
-              {showBankInfo ? 'Banka & Fatura Bilgilerini Gizle ▲' : 'Banka Havale / EFT & Fatura Bilgilerini Göster ▼'}
-            </button>
-
-            {showBankInfo && (
-              <div style={{
-                background: '#F8FAFC',
-                border: '1px solid #CBD5E1',
-                borderRadius: '12px',
-                padding: '14px',
-                marginTop: '12px',
-                fontSize: '12px'
-              }}>
-                <div style={{ marginBottom: '6px', color: '#64748B' }}>
-                  <b>Banka:</b> {bankName}
-                </div>
-                <div style={{ marginBottom: '6px', color: '#64748B' }}>
-                  <b>Hesap Sahibi:</b> {accountHolder}
-                </div>
-                <div style={{
-                  background: '#FFFFFF',
-                  padding: '8px 10px',
-                  borderRadius: '8px',
-                  border: '1px dashed #94A3B8',
-                  fontFamily: 'monospace',
-                  fontWeight: '700',
-                  color: '#0F172A',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginBottom: '8px'
-                }}>
-                  <span>{iban}</span>
-                  <button
-                    onClick={handleCopyIban}
-                    style={{
-                      background: copied ? '#16A34A' : '#E2E8F0',
-                      color: copied ? '#FFFFFF' : '#1E293B',
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '4px 8px',
-                      fontSize: '11px',
-                      cursor: 'pointer',
-                      fontWeight: '700'
-                    }}
-                  >
-                    {copied ? 'Kopyalandı ✓' : 'Kopyala'}
-                  </button>
-                </div>
-                <div style={{ fontSize: '11px', color: '#64748B', lineHeight: '1.4' }}>
-                  * Açıklama kısmına okul adınızı yazmayı unutmayınız. Havale/EFT sonrası dekontu WhatsApp hattımıza ilettiğinizde lisansınız dakikalar içinde aktif edilecektir.
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>

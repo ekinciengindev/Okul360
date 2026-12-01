@@ -82,7 +82,14 @@ const School = sequelize.define('School', {
   trialEndsAt: { type: DataTypes.DATE, allowNull: true },
   subscriptionEndsAt: { type: DataTypes.DATE, allowNull: true },
   contactPhone: { type: DataTypes.STRING, allowNull: true },
-  notes: { type: DataTypes.TEXT, allowNull: true }
+  notes: { type: DataTypes.TEXT, allowNull: true },
+  latitude: { type: DataTypes.DOUBLE, allowNull: true },
+  longitude: { type: DataTypes.DOUBLE, allowNull: true }
+});
+
+const SchoolClass = sequelize.define('SchoolClass', {
+  id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
+  name: { type: DataTypes.STRING, allowNull: false }
 });
 
 const User = sequelize.define('User', {
@@ -199,8 +206,8 @@ const PickupRequest = sequelize.define('PickupRequest', {
   createdAt: { type: DataTypes.STRING, allowNull: false },
   deliveredAt: { type: DataTypes.STRING, allowNull: true },
   code: { type: DataTypes.STRING, allowNull: false },
-  latitude: { type: DataTypes.DOUBLE, defaultValue: 41.0525 },
-  longitude: { type: DataTypes.DOUBLE, defaultValue: 28.6895 }
+  latitude: { type: DataTypes.DOUBLE, allowNull: true, defaultValue: null },
+  longitude: { type: DataTypes.DOUBLE, allowNull: true, defaultValue: null }
 });
 
 const GateLog = sequelize.define('GateLog', {
@@ -283,7 +290,7 @@ const ConsentRequest = sequelize.define('ConsentRequest', {
 });
 
 // Modeller Arası İlişkileri Kur (SaaS Multi-School Isolation)
-const models = { School, User, Student, Lesson, Grade, Attendance, Homework, Announcement, AuthorizedPerson, PickupRequest, GateLog, ChatMessage, MealMenu, DailyLog, StudentValueProgress, MedicineTask, StudentFinance, Survey, ConsentRequest };
+const models = { School, SchoolClass, User, Student, Lesson, Grade, Attendance, Homework, Announcement, AuthorizedPerson, PickupRequest, GateLog, ChatMessage, MealMenu, DailyLog, StudentValueProgress, MedicineTask, StudentFinance, Survey, ConsentRequest };
 
 Object.keys(models).forEach((modelName) => {
   if (modelName !== 'School') {
@@ -612,16 +619,29 @@ const seedDatabase = async () => {
   }
 };
 
-const ensureParentPasswordColumn = async () => {
+const ensureSchemaColumns = async () => {
+  const qi = sequelize.getQueryInterface();
   try {
-    const qi = sequelize.getQueryInterface();
-    const desc = await qi.describeTable(Student.getTableName());
-    if (!desc.parentPassword) {
+    const studentDesc = await qi.describeTable(Student.getTableName());
+    if (!studentDesc.parentPassword) {
       await qi.addColumn(Student.getTableName(), 'parentPassword', { type: DataTypes.STRING, allowNull: true });
       console.log('parentPassword kolonu eklendi.');
     }
   } catch (e) {
     console.error('parentPassword migration hatası:', e.message || e);
+  }
+  try {
+    const schoolDesc = await qi.describeTable(School.getTableName());
+    if (!schoolDesc.latitude) {
+      await qi.addColumn(School.getTableName(), 'latitude', { type: DataTypes.DOUBLE, allowNull: true });
+      console.log('School.latitude kolonu eklendi.');
+    }
+    if (!schoolDesc.longitude) {
+      await qi.addColumn(School.getTableName(), 'longitude', { type: DataTypes.DOUBLE, allowNull: true });
+      console.log('School.longitude kolonu eklendi.');
+    }
+  } catch (e) {
+    console.error('School konum migration hatası:', e.message || e);
   }
 };
 
@@ -642,13 +662,33 @@ const initDb = async () => {
       }
     }
 
-    await ensureParentPasswordColumn();
+    await ensureSchemaColumns();
 
-    // Seed initial mock values (yalnızca ilgili tablolar boşsa eklenir, mevcut veriye dokunmaz)
-    try {
-      await seedDatabase();
-    } catch (seedErr) {
-      console.error('Seed veritabanı hatası:', seedErr.message || seedErr);
+    // Üretimde demo veri ekleme; sadece superadmin hesabının varlığını garanti et
+    if (isProduction) {
+      try {
+        const superAdmin = await User.findOne({ where: { username: 'superadmin' } });
+        if (!superAdmin) {
+          const superHash = await bcrypt.hash('123', 10);
+          await User.create({
+            role: 'superadmin',
+            name: 'Sistem Süper Yöneticisi',
+            username: 'superadmin',
+            password: superHash,
+            phone: '05349577969',
+            isSuperAdmin: true,
+            schoolId: null
+          });
+        }
+      } catch (e) {
+        console.error('Superadmin kontrol hatası:', e.message || e);
+      }
+    } else {
+      try {
+        await seedDatabase();
+      } catch (seedErr) {
+        console.error('Seed veritabanı hatası:', seedErr.message || seedErr);
+      }
     }
   } catch (error) {
     console.error('Veritabanı başlatma hatası:', error.message || error);

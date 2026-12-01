@@ -706,7 +706,7 @@ app.post('/api/auth/login', async (req, res, next) => {
   }
 });
 
-// School Name
+// School Name & Location
 app.get('/api/school-name', async (req, res, next) => {
   try {
     const schoolId = getSchoolId(req);
@@ -714,25 +714,40 @@ app.get('/api/school-name', async (req, res, next) => {
     res.json({
       name: school ? school.name : 'Okul360',
       type: school ? school.type : 'Okul',
-      logoUrl: school ? school.logoUrl : ''
+      logoUrl: school ? school.logoUrl : '',
+      latitude: school && school.latitude !== null && school.latitude !== undefined ? Number(school.latitude) : null,
+      longitude: school && school.longitude !== null && school.longitude !== undefined ? Number(school.longitude) : null
     });
   } catch (err) {
-    res.json({ name: 'Okul360', type: 'Okul', logoUrl: '' });
+    res.json({ name: 'Okul360', type: 'Okul', logoUrl: '', latitude: null, longitude: null });
   }
 });
 
 app.post('/api/school-name', async (req, res, next) => {
   try {
     const schoolId = getSchoolId(req);
-    const { name, type, logoUrl } = req.body || {};
+    const { name, type, logoUrl, latitude, longitude } = req.body || {};
     const school = await db.School.findByPk(schoolId);
     if (school) {
       if (name) school.name = name;
       if (type) school.type = type;
       if (logoUrl !== undefined) school.logoUrl = logoUrl;
+      if (latitude !== undefined && latitude !== '' && !isNaN(Number(latitude))) {
+        school.latitude = Number(latitude);
+      }
+      if (longitude !== undefined && longitude !== '' && !isNaN(Number(longitude))) {
+        school.longitude = Number(longitude);
+      }
       await school.save();
     }
-    res.json({ success: true, name: school ? school.name : name, type: school ? school.type : type, logoUrl: school ? school.logoUrl : logoUrl });
+    res.json({
+      success: true,
+      name: school ? school.name : name,
+      type: school ? school.type : type,
+      logoUrl: school ? school.logoUrl : logoUrl,
+      latitude: school ? school.latitude : null,
+      longitude: school ? school.longitude : null
+    });
   } catch (err) {
     return res.status(400).json({ success: false, message: 'Okul bilgisi güncellenemedi: ' + (err.message || 'Hata') });
   }
@@ -925,43 +940,65 @@ app.get('/api/terms', (req, res) => {
   });
 });
 
-// Classes (Distinct classNames list queried dynamically)
+// Classes (Persistent per-school class groups + any existing student/lesson class names)
 app.get('/api/classes', async (req, res, next) => {
   try {
     const schoolId = getSchoolId(req);
-    const studentClasses = await db.Student.findAll({
-      where: { schoolId },
-      attributes: ['className'],
-      group: ['className']
-    });
-    const lessonClasses = await db.Lesson.findAll({
-      where: { schoolId },
-      attributes: ['className'],
-      group: ['className']
-    });
-    
+    const [definedClasses, studentClasses, lessonClasses] = await Promise.all([
+      db.SchoolClass.findAll({ where: { schoolId }, order: [['createdAt', 'ASC']] }),
+      db.Student.findAll({ where: { schoolId }, attributes: ['className'], group: ['className'] }),
+      db.Lesson.findAll({ where: { schoolId }, attributes: ['className'], group: ['className'] })
+    ]);
+
     const set = new Set();
-    studentClasses.forEach(c => set.add(c.className));
-    lessonClasses.forEach(c => set.add(c.className));
-    
-    // Fallback if none exist yet
-    if (set.size === 0) {
-      set.add("8-LGS VIP");
-      set.add("5-A Üstün Zekalılar");
-      set.add("12-Sayısal Derece");
-    }
+    definedClasses.forEach(c => { if (c.name) set.add(c.name); });
+    studentClasses.forEach(c => { if (c.className) set.add(c.className); });
+    lessonClasses.forEach(c => { if (c.className) set.add(c.className); });
+
     res.json(Array.from(set));
   } catch (err) {
     next(err);
   }
 });
 
-app.post('/api/classes', (req, res) => {
-  const { className } = req.body || {};
-  if (!className) {
-    return res.status(400).json({ success: false, message: 'Sınıf adı zorunludur!' });
+app.post('/api/classes', async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const className = String(req.body?.className || '').trim();
+    if (!className) {
+      return res.status(400).json({ success: false, message: 'Sınıf / grup adı zorunludur!' });
+    }
+    const existing = await db.SchoolClass.findOne({ where: { schoolId, name: className } });
+    if (existing) {
+      return res.status(400).json({ success: false, message: `"${className}" sınıfı zaten kayıtlı!` });
+    }
+    await db.SchoolClass.create({ schoolId, name: className });
+    res.json({ success: true, className, message: `"${className}" sınıfı eklendi.` });
+  } catch (err) {
+    res.status(400).json({ success: false, message: 'Sınıf eklenemedi: ' + (err.message || 'Hata') });
   }
-  res.json({ success: true, className });
+});
+
+app.delete('/api/classes/:name', async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const className = decodeURIComponent(req.params.name || '').trim();
+    if (!className) {
+      return res.status(400).json({ success: false, message: 'Silinecek sınıf adı belirtilmedi!' });
+    }
+    const studentCount = await db.Student.count({ where: { schoolId, className } });
+    if (studentCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `"${className}" sınıfında ${studentCount} kayıtlı öğrenci bulunuyor. Silmeden önce öğrencilerin sınıfını değiştiriniz.`
+      });
+    }
+    await db.SchoolClass.destroy({ where: { schoolId, name: className } });
+    await db.Lesson.destroy({ where: { schoolId, className } });
+    res.json({ success: true, message: `"${className}" sınıfı silindi.` });
+  } catch (err) {
+    res.status(400).json({ success: false, message: 'Sınıf silinemedi: ' + (err.message || 'Hata') });
+  }
 });
 
 // School Subscription & Quota Status API
@@ -1015,12 +1052,7 @@ app.get('/api/school/subscription', async (req, res) => {
       isExpired,
       isQuotaFull,
       supportWhatsApp: '05349577969',
-      supportPhone: '05349577969',
-      bankInfo: {
-        bankName: 'Ziraat Bankası / Garanti BBVA',
-        iban: 'TR12 0001 0000 0000 0000 0000 00',
-        accountHolder: 'Engin Ekinci / Okul360 Yazılım'
-      }
+      supportPhone: '05349577969'
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Abonelik bilgisi alınamadı: ' + err.message });
@@ -1263,6 +1295,40 @@ app.post('/api/teachers', async (req, res, next) => {
   }
 });
 
+app.put('/api/teachers/:id/password', async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const { id } = req.params;
+    const newPassword = String(req.body?.newPassword || '').trim();
+    if (!newPassword || newPassword.length < 3) {
+      return res.status(400).json({ success: false, message: 'Şifre en az 3 karakter olmalıdır!' });
+    }
+    const teacher = await db.User.findOne({ where: { id, schoolId, role: 'teacher' } });
+    if (!teacher) {
+      return res.status(404).json({ success: false, message: 'Öğretmen bulunamadı!' });
+    }
+    teacher.password = await bcrypt.hash(newPassword, 10);
+    await teacher.save();
+    res.json({ success: true, message: 'Öğretmen şifresi güncellendi.' });
+  } catch (err) {
+    res.status(400).json({ success: false, message: 'Şifre güncellenemedi: ' + (err.message || 'Hata') });
+  }
+});
+
+app.delete('/api/teachers/:id', async (req, res) => {
+  try {
+    const schoolId = getSchoolId(req);
+    const { id } = req.params;
+    const deleted = await db.User.destroy({ where: { id, schoolId, role: 'teacher' } });
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Öğretmen bulunamadı!' });
+    }
+    res.json({ success: true, message: 'Öğretmen silindi.' });
+  } catch (err) {
+    res.status(400).json({ success: false, message: 'Öğretmen silinemedi: ' + (err.message || 'Hata') });
+  }
+});
+
 // Grades
 app.get('/api/grades', async (req, res, next) => {
   try {
@@ -1469,8 +1535,8 @@ app.post('/api/pickups', async (req, res, next) => {
       status: 'REQUESTED',
       createdAt: new Date().toISOString(),
       code: code || String(Math.floor(100000 + Math.random() * 900000)),
-      latitude: (latitude !== undefined && !isNaN(Number(latitude))) ? Number(latitude) : 41.0525,
-      longitude: (longitude !== undefined && !isNaN(Number(longitude))) ? Number(longitude) : 28.6895,
+      latitude: (latitude !== undefined && latitude !== null && latitude !== '' && !isNaN(Number(latitude))) ? Number(latitude) : null,
+      longitude: (longitude !== undefined && longitude !== null && longitude !== '' && !isNaN(Number(longitude))) ? Number(longitude) : null,
       schoolId
     });
     res.json({ success: true, pickup: newPickup });

@@ -318,51 +318,64 @@ const parseTime = (tStr) => {
   return h * 60 + m;
 };
 
-// Reusable Leaflet Map Component (Exposes real-time location lossless-ly)
-function PickupMap({ pickup, schoolCoords = [41.0583, 28.6942] }) {
+// Reusable Leaflet Map Component
+function PickupMap({ pickup, schoolCoords = null, schoolName = 'Okul' }) {
   const mapRef = useRef(null);
   const leafletMap = useRef(null);
   const parentMarker = useRef(null);
   const schoolMarker = useRef(null);
 
+  const hasSchool = Array.isArray(schoolCoords) && schoolCoords[0] && schoolCoords[1];
+  const hasParent = Boolean(pickup?.latitude && pickup?.longitude);
+
   useEffect(() => {
     if (typeof L === 'undefined' || !mapRef.current) return;
+    if (!hasSchool && !hasParent) return;
 
-    const parentLat = pickup.latitude || 41.0525;
-    const parentLng = pickup.longitude || 28.6895;
+    const initialCenter = hasSchool ? schoolCoords : [pickup.latitude, pickup.longitude];
 
     if (!leafletMap.current) {
       leafletMap.current = L.map(mapRef.current, {
         zoomControl: false,
         attributionControl: false
-      }).setView(schoolCoords, 15);
+      }).setView(initialCenter, 15);
 
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(leafletMap.current);
-
-      // School Marker
-      schoolMarker.current = L.marker(schoolCoords).addTo(leafletMap.current)
-        .bindPopup("🏫 <b>Prestij Koleji</b><br/>Öğrenci Teslim Noktası")
-        .openPopup();
     }
 
-    // Parent Marker
-    if (!parentMarker.current) {
-      parentMarker.current = L.marker([parentLat, parentLng]).addTo(leafletMap.current)
-        .bindPopup(`🚗 <b>Veli (${pickup.requesterName})</b>`);
-    } else {
-      parentMarker.current.setLatLng([parentLat, parentLng]);
+    if (hasSchool) {
+      if (!schoolMarker.current) {
+        schoolMarker.current = L.marker(schoolCoords).addTo(leafletMap.current)
+          .bindPopup(`🏫 <b>${schoolName}</b><br/>Öğrenci Teslim Noktası`)
+          .openPopup();
+      } else {
+        schoolMarker.current.setLatLng(schoolCoords);
+        schoolMarker.current.setPopupContent(`🏫 <b>${schoolName}</b><br/>Öğrenci Teslim Noktası`);
+      }
     }
 
-    // Fit view bounds dynamically
+    if (hasParent) {
+      if (!parentMarker.current) {
+        parentMarker.current = L.marker([pickup.latitude, pickup.longitude]).addTo(leafletMap.current)
+          .bindPopup(`🚗 <b>Veli (${pickup.requesterName})</b>`);
+      } else {
+        parentMarker.current.setLatLng([pickup.latitude, pickup.longitude]);
+      }
+    }
+
     try {
-      const group = L.featureGroup([schoolMarker.current, parentMarker.current]);
-      leafletMap.current.fitBounds(group.getBounds().pad(0.2));
+      const markers = [schoolMarker.current, parentMarker.current].filter(Boolean);
+      if (markers.length > 1) {
+        const group = L.featureGroup(markers);
+        leafletMap.current.fitBounds(group.getBounds().pad(0.25));
+      } else if (markers.length === 1) {
+        leafletMap.current.setView(markers[0].getLatLng(), 15);
+      }
     } catch (e) {
       console.error('Error fitting Leaflet map bounds', e);
     }
-  }, [pickup, schoolCoords]);
+  }, [pickup?.latitude, pickup?.longitude, pickup?.requesterName, hasSchool, hasParent, schoolCoords?.[0], schoolCoords?.[1], schoolName]);
 
-  // Clean up Leaflet map instance on unmount to avoid memory leaks
   useEffect(() => {
     return () => {
       if (leafletMap.current) {
@@ -382,8 +395,16 @@ function PickupMap({ pickup, schoolCoords = [41.0583, 28.6942] }) {
     );
   }
 
+  if (!hasSchool && !hasParent) {
+    return (
+      <div style={{ padding: '14px', textAlign: 'center', background: 'var(--surface-2)', borderRadius: '12px', fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>
+        📍 Konum bilgisi bekleniyor... (Okul konumu Yönetim Konsolu → Genel Panel'den tanımlanabilir.)
+      </div>
+    );
+  }
+
   return (
-    <div ref={mapRef} style={{ width: '100%', height: '140px', borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border)', marginTop: '8px', zIndex: 1 }} />
+    <div ref={mapRef} style={{ width: '100%', height: '160px', borderRadius: '12px', overflow: 'hidden', border: '1px solid var(--border)', marginTop: '8px', zIndex: 1 }} />
   );
 }
 
@@ -477,6 +498,8 @@ function MainApp() {
     schoolName: '',
     schoolType: 'Okul',
     schoolLogo: '',
+    schoolLatitude: null,
+    schoolLongitude: null,
     classes: [],
     students: [],
     teachers: [],
@@ -598,6 +621,8 @@ function MainApp() {
         schoolName: schoolNameRes.name || 'Okul360',
         schoolType: schoolNameRes.type || 'Okul',
         schoolLogo: schoolNameRes.logoUrl || '',
+        schoolLatitude: schoolNameRes.latitude ?? null,
+        schoolLongitude: schoolNameRes.longitude ?? null,
         classes: classesRes,
         students: studentsRes,
         teachers: teachersRes,
@@ -1422,20 +1447,31 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
   const authorized = dbState.authorizedPersons.filter(a => a.studentId === student.id);
   const activePickup = dbState.pickupRequests.find(p => p.studentId === student.id && p.status !== 'DELIVERED' && p.status !== 'CANCELLED');
 
-  const messages = dbState.chat.filter(m => m.from === 'st_alp_parent' || m.to === 'st_alp_parent');
+  const parentChatId = student.id ? `parent_${student.id}` : 'parent';
+  const [selectedTeacherId, setSelectedTeacherId] = useState('');
+  const activeChatTeacher = dbState.teachers.find(t => t.id === selectedTeacherId) || dbState.teachers[0] || null;
+  const schoolCoords = (dbState.schoolLatitude && dbState.schoolLongitude)
+    ? [Number(dbState.schoolLatitude), Number(dbState.schoolLongitude)]
+    : null;
+  const [gpsError, setGpsError] = useState('');
+
+  const messages = dbState.chat.filter(m =>
+    (m.from === parentChatId || m.to === parentChatId) &&
+    (!activeChatTeacher || m.from === activeChatTeacher.id || m.to === activeChatTeacher.id)
+  );
 
   useEffect(() => {
     if (chatContainerRef.current) {
       chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
     }
-  }, [messages, typing]);
+  }, [messages]);
 
   const activePickupRef = useRef(activePickup);
   useEffect(() => {
     activePickupRef.current = activePickup;
   }, [activePickup]);
 
-  // Live GPS tracking or Route Simulation
+  // Live GPS tracking (Real GPS only - no demo simulation)
   useEffect(() => {
     const activePickupId = activePickup?.id;
     if (!activePickupId) return;
@@ -1452,61 +1488,35 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
       }
     };
 
-    if (trackingMode === 'gps') {
-      let watchId = null;
-      if (navigator.geolocation) {
-        watchId = navigator.geolocation.watchPosition(
-          (pos) => {
-            updateLocationOnServer(pos.coords.latitude, pos.coords.longitude);
-            fetchData();
-          },
-          (err) => {
-            console.error('GPS tracking error:', err);
-            showToast('GPS konumunuz alınamadı. Simülasyon moduna dönülüyor.', true);
-            setTrackingMode('simulation');
-          },
-          {
-            enableHighAccuracy: true,
-            maximumAge: 0,
-            timeout: 5000
-          }
-        );
-      } else {
-        showToast('Cihazınızda GPS desteği bulunmuyor.', true);
-        setTrackingMode('simulation');
-      }
-
-      return () => {
-        if (watchId !== null && navigator.geolocation) {
-          navigator.geolocation.clearWatch(watchId);
+    let watchId = null;
+    if (navigator.geolocation) {
+      setGpsError('');
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          setGpsError('');
+          updateLocationOnServer(pos.coords.latitude, pos.coords.longitude);
+          fetchData();
+        },
+        (err) => {
+          console.error('GPS tracking error:', err);
+          setGpsError('Konum izni verilmedi veya cihaz GPS sinyali alınamıyor. Lütfen konum iznini kontrol ediniz.');
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 5000,
+          timeout: 10000
         }
-      };
+      );
     } else {
-      const interval = setInterval(() => {
-        const currentPickup = activePickupRef.current;
-        if (!currentPickup) return;
-
-        const schoolLat = 41.0583;
-        const schoolLng = 28.6942;
-        const currentLat = currentPickup.latitude || 41.0525;
-        const currentLng = currentPickup.longitude || 28.6895;
-
-        const dist = getDistance(currentLat, currentLng, schoolLat, schoolLng);
-        if (dist < 15) {
-          clearInterval(interval);
-          return;
-        }
-
-        const nextLat = currentLat + (schoolLat - currentLat) * 0.12;
-        const nextLng = currentLng + (schoolLng - currentLng) * 0.12;
-
-        updateLocationOnServer(nextLat, nextLng);
-        fetchData();
-      }, 3500);
-
-      return () => clearInterval(interval);
+      setGpsError('Cihazınızda konum (GPS) desteği bulunmuyor.');
     }
-  }, [activePickup?.id, trackingMode]);
+
+    return () => {
+      if (watchId !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+    };
+  }, [activePickup?.id]);
 
   useEffect(() => {
     if (student.id) {
@@ -1516,9 +1526,10 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
 
   const sendChatMessage = async () => {
     if (!chatMsg.trim()) return;
+    const targetId = activeChatTeacher ? activeChatTeacher.id : 'school_admin';
     const msgObj = {
-      from: 'st_alp_parent',
-      to: 't_ahmet',
+      from: parentChatId,
+      to: targetId,
       message: chatMsg.trim(),
       time: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
       date: new Date().toISOString().slice(0,10)
@@ -1532,36 +1543,6 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
       });
       setChatMsg('');
       fetchData();
-      
-      // Auto reply trigger
-      setTyping(true);
-      setTimeout(async () => {
-        setTyping(false);
-        let reply = "Sorunuzu aldım velim. İlgilenip en kısa sürede dönüş yapacağım.";
-        const cleanMsg = msgObj.message.toLowerCase();
-        if (cleanMsg.includes('not') || cleanMsg.includes('sınav') || cleanMsg.includes('puan')) {
-          reply = "Alp son denemesinde oldukça başarılıydı. Özellikle matematik sorularında odaklanması gayet iyiydi.";
-        } else if (cleanMsg.includes('ödev') || cleanMsg.includes('çözdü')) {
-          reply = "Alp ödevlerini düzenli yapıyor. Ancak problem çözümlerinde işlem adımlarını atlamaması gerekiyor.";
-        } else if (cleanMsg.includes('merhaba') || cleanMsg.includes('selam')) {
-          reply = "Merhabalar Engin Bey. İyi günler dilerim. Alp ile ilgili sorularınızı buradan iletebilirsiniz.";
-        }
-
-        const replyObj = {
-          from: 't_ahmet',
-          to: 'st_alp_parent',
-          message: reply,
-          time: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
-          date: new Date().toISOString().slice(0,10)
-        };
-        await fetch(`${API_BASE}/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(replyObj)
-        });
-        fetchData();
-        showToast('Ahmet Öğretmen yeni bir mesaj yolladı.');
-      }, 2000);
     } catch (e) {
       console.error(e);
     }
@@ -1581,9 +1562,6 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
       code = String(Math.floor(100000 + Math.random() * 900000));
     }
 
-    const startLat = 41.0525;
-    const startLng = 28.6895;
-
     const executePost = async (lat, lng) => {
       try {
         await fetch(`${API_BASE}/pickups`, {
@@ -1599,7 +1577,7 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
           })
         });
         fetchData();
-        showToast('Çağrı başlatıldı! Canlı konumunuz haritada aktarılıyor.');
+        showToast('Çağrı başlatıldı!');
       } catch (e) {
         console.error(e);
       }
@@ -1611,7 +1589,7 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
           executePost(pos.coords.latitude, pos.coords.longitude);
         },
         () => {
-          executePost(startLat, startLng);
+          executePost(null, null);
         },
         { timeout: 3000 }
       );
@@ -1876,21 +1854,40 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
 
         {activeTab === 'chat' && (
           <div className="chat-container">
-            <div className="chat-header">
-              <div className="status-dot"></div>
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 700 }}>Dr. Ahmet Yılmaz (Matematik)</div>
-                <div style={{ fontSize: '10px', opacity: 0.8 }}>Danışman Sınıf Öğretmeni</div>
+            <div className="chat-header" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div className="status-dot"></div>
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700 }}>
+                    {activeChatTeacher ? `${activeChatTeacher.name} (${activeChatTeacher.subject || 'Öğretmen'})` : `${dbState.schoolName} Yönetimi`}
+                  </div>
+                  <div style={{ fontSize: '10px', opacity: 0.8 }}>Öğretmen / Okul İletişim</div>
+                </div>
               </div>
+              {dbState.teachers.length > 1 && (
+                <select
+                  value={activeChatTeacher?.id || ''}
+                  onChange={(e) => setSelectedTeacherId(e.target.value)}
+                  style={{ fontSize: '12px', padding: '6px 8px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.25)', background: 'rgba(255,255,255,0.15)', color: '#fff' }}
+                >
+                  {dbState.teachers.map((t) => (
+                    <option key={t.id} value={t.id} style={{ color: '#0F172A' }}>{t.name} ({t.subject})</option>
+                  ))}
+                </select>
+              )}
             </div>
             <div className="chat-messages" ref={chatContainerRef}>
+              {messages.length === 0 && (
+                <div style={{ textAlign: 'center', padding: '20px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Henüz mesaj yok. Öğretmeninize mesaj gönderebilirsiniz.
+                </div>
+              )}
               {messages.map((m, i) => (
-                <div key={i} className={`chat-msg ${m.from === 'st_alp_parent' ? 'sent' : 'received'}`}>
+                <div key={i} className={`chat-msg ${m.from === parentChatId ? 'sent' : 'received'}`}>
                   {m.message}
                   <span className="time">{m.time}</span>
                 </div>
               ))}
-              {typing && <div className="chat-typing">Ahmet Öğretmen yazıyor...</div>}
             </div>
             <div className="chat-input-area">
               <input type="text" placeholder="Mesajınızı yazın..." value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && sendChatMessage()} />
@@ -1955,7 +1952,7 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
                   <div className="row"><span>Araç Plakası</span><span className="val">{activePickup.vehiclePlate || 'Bilinmiyor'}</span></div>
                   <div className="row"><span>Çağrı Saati</span><span className="val">{activePickup.createdAt ? activePickup.createdAt.slice(11,16) : ''}</span></div>
                   
-                  {/* Mode switcher and status (Lossless Dynamic Layout) */}
+                  {/* Real GPS Status */}
                   <div style={{
                     display: 'flex',
                     justifyContent: 'space-between',
@@ -1967,29 +1964,14 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
                     fontSize: '11.5px',
                     fontWeight: '600'
                   }}>
-                    <span style={{ color: trackingMode === 'gps' ? 'var(--success)' : 'var(--accent)' }}>
-                      {trackingMode === 'gps' ? '🛰️ Gerçek Canlı GPS Aktif' : '🚗 Demo Simülasyonu Aktif'}
+                    <span style={{ color: gpsError ? 'var(--error)' : 'var(--success)' }}>
+                      {gpsError ? '📍 Konum Alınamıyor' : '🛰️ Canlı Konum Aktif'}
                     </span>
-                    <button 
-                      onClick={() => setTrackingMode(trackingMode === 'gps' ? 'simulation' : 'gps')}
-                      style={{
-                        padding: '4px 8px',
-                        fontSize: '10px',
-                        background: 'var(--primary)',
-                        color: '#fff',
-                        border: 'none',
-                        borderRadius: '6px',
-                        cursor: 'pointer',
-                        fontWeight: '700'
-                      }}
-                    >
-                      {trackingMode === 'gps' ? 'Simülasyona Geç' : 'Gerçek GPS\'e Geç'}
-                    </button>
                   </div>
 
-                  {trackingMode === 'gps' && (
+                  {gpsError && (
                     <div style={{
-                      fontSize: '10px',
+                      fontSize: '11px',
                       color: '#B45309',
                       background: '#FFFBEB',
                       border: '1px solid #FDE68A',
@@ -1998,18 +1980,20 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
                       margin: '2px 0 8px',
                       lineHeight: '1.4'
                     }}>
-                      ⚠️ <b>Tarayıcı Güvenlik Kısıtlaması:</b> Telefon tarayıcıları güvenlik politikası gereği, gerçek GPS verisine <u>yalnızca secure (HTTPS) bağlantılarda</u> izin verir. Yerel IP (`http://...`) üzerinden bağlandığınız için tarayıcınız bu erişimi engellemiştir. Gerçekçi bir harita testi yapmak için sağdaki butondan <b>"Simülasyon Modu"</b>na geri dönebilirsiniz.
+                      ⚠️ {gpsError}
                     </div>
                   )}
 
-                  {/* Live Distance display */}
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '6px 0 2px', display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Okula Kalan Mesafe: <strong>{getDistance(activePickup.latitude, activePickup.longitude, 41.0583, 28.6942)} metre</strong></span>
-                    <span>Tahmini Süre: <strong>{Math.ceil(getDistance(activePickup.latitude, activePickup.longitude, 41.0583, 28.6942) / 80)} dk</strong></span>
-                  </div>
+                  {/* Live Distance display (only when both school & parent coords exist) */}
+                  {schoolCoords && activePickup.latitude && activePickup.longitude && (
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '6px 0 2px', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>Okula Kalan Mesafe: <strong>{getDistance(activePickup.latitude, activePickup.longitude, schoolCoords[0], schoolCoords[1])} metre</strong></span>
+                      <span>Tahmini Süre: <strong>{Math.ceil(getDistance(activePickup.latitude, activePickup.longitude, schoolCoords[0], schoolCoords[1]) / 80)} dk</strong></span>
+                    </div>
+                  )}
                   
                   {/* Interactive Leaflet Map for Parent */}
-                  <PickupMap pickup={activePickup} />
+                  <PickupMap pickup={activePickup} schoolCoords={schoolCoords} schoolName={dbState.schoolName} />
                 </div>
                 
                 <button className="btn btn-outline" onClick={() => handleCancelPickup(activePickup.id)}>İptal Et</button>
@@ -2026,7 +2010,7 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
                 </div>
                 <div className="field">
                   <label>Araç Plakası</label>
-                  <input type="text" value={pickupPlate} onChange={(e) => setPickupPlate(e.target.value)} placeholder="34 PRSTG 360" className="mono" />
+                  <input type="text" value={pickupPlate} onChange={(e) => setPickupPlate(e.target.value)} placeholder="34 ABC 123" className="mono" />
                 </div>
                 <button className="btn btn-accent" onClick={handleCreatePickup}>🚗 Geldim, Öğrenciyi Çağır</button>
               </div>
@@ -2269,8 +2253,17 @@ function ParentApp({ user, dbState, fetchData, showToast, simTime, getActiveLess
 ========================================================= */
 function TeacherApp({ user, dbState, fetchData, showToast, logOut, openPasswordModal, openDeleteModal, openPrivacyModal }) {
   const [activeTab, setActiveTab] = useState('attendance');
-  const [activeClass, setActiveClass] = useState('8-LGS VIP');
+  const [activeClass, setActiveClass] = useState('');
   const [currentTeacherId, setCurrentTeacherId] = useState(user.teacherId);
+  const schoolCoords = (dbState.schoolLatitude && dbState.schoolLongitude)
+    ? [Number(dbState.schoolLatitude), Number(dbState.schoolLongitude)]
+    : null;
+
+  useEffect(() => {
+    if (!activeClass && dbState.classes.length > 0) {
+      setActiveClass(dbState.classes[0]);
+    }
+  }, [dbState.classes, activeClass]);
   
   // Grade Form Hooks
   const [examName, setExamName] = useState('');
@@ -2588,7 +2581,9 @@ function TeacherApp({ user, dbState, fetchData, showToast, logOut, openPasswordM
             <h3 style={{ color: 'var(--accent-dark)', margin: 0 }}>🚗 Kapıda Bekleyen Veli!</h3>
             {activePickupList.map((req, i) => {
               const s = dbState.students.find(x => x.id === req.studentId);
-              const distance = getDistance(req.latitude, req.longitude, 41.0583, 28.6942);
+              const distance = (schoolCoords && req.latitude && req.longitude)
+                ? getDistance(req.latitude, req.longitude, schoolCoords[0], schoolCoords[1])
+                : null;
               return (
                 <div key={i} style={{ marginTop: '12px', borderTop: '1px dashed rgba(180,83,9,0.2)', paddingTop: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2603,14 +2598,15 @@ function TeacherApp({ user, dbState, fetchData, showToast, logOut, openPasswordM
                     <button className="btn btn-accent btn-sm" onClick={() => handleTeacherPrepare(req.id)}>Hazırla & Gönder</button>
                   </div>
                   
-                  {/* Real-time Distance / Duration info for Teacher */}
-                  <div style={{ fontSize: '11px', color: 'var(--accent-dark)', opacity: 0.8, display: 'flex', justifyContent: 'space-between', margin: '4px 0' }}>
-                    <span>Mesafe: <strong>{distance} metre</strong></span>
-                    <span>Tahmini Varış: <strong>{Math.ceil(distance / 80)} dk</strong></span>
-                  </div>
+                  {distance !== null && (
+                    <div style={{ fontSize: '11px', color: 'var(--accent-dark)', opacity: 0.8, display: 'flex', justifyContent: 'space-between', margin: '4px 0' }}>
+                      <span>Mesafe: <strong>{distance} metre</strong></span>
+                      <span>Tahmini Varış: <strong>{Math.ceil(distance / 80)} dk</strong></span>
+                    </div>
+                  )}
 
                   {/* Leaflet Map */}
-                  <PickupMap pickup={req} />
+                  <PickupMap pickup={req} schoolCoords={schoolCoords} schoolName={dbState.schoolName} />
                 </div>
               );
             })}
@@ -2953,7 +2949,12 @@ function SecurityApp({ user, dbState, fetchData, showToast, simTime, logOut, ope
             <h4 style={{ margin: '0 0 10px', fontSize: '13px', color: 'var(--text-muted)' }}>BEKLEYEN ÇAĞRILAR ({activeRequests.length})</h4>
             {activeRequests.length === 0 ? emptyBlock('Kuyrukta teslimat talebi yok.') : activeRequests.map((r, i) => {
               const s = dbState.students.find(x => x.id === r.studentId);
-              const distance = getDistance(r.latitude, r.longitude, 41.0583, 28.6942);
+              const secSchoolCoords = (dbState.schoolLatitude && dbState.schoolLongitude)
+                ? [Number(dbState.schoolLatitude), Number(dbState.schoolLongitude)]
+                : null;
+              const distance = (secSchoolCoords && r.latitude && r.longitude)
+                ? getDistance(r.latitude, r.longitude, secSchoolCoords[0], secSchoolCoords[1])
+                : null;
               return (
                 <div className="card premium-glow" key={i} style={{ marginBottom: '8px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2971,14 +2972,15 @@ function SecurityApp({ user, dbState, fetchData, showToast, simTime, logOut, ope
                   <div className="row"><span>Teslim Alan</span><span className="val">{r.requesterName}</span></div>
                   {r.vehiclePlate && <div className="row"><span>Araç Plakası</span><span className="val mono">{r.vehiclePlate}</span></div>}
                   
-                  {/* Distance display for security */}
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '4px 0 8px', display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Okula Mesafe: <strong>{distance} metre</strong></span>
-                    <span>Tahmini Varış: <strong>{Math.ceil(distance / 80)} dk</strong></span>
-                  </div>
+                  {distance !== null && (
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '4px 0 8px', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>Okula Mesafe: <strong>{distance} metre</strong></span>
+                      <span>Tahmini Varış: <strong>{Math.ceil(distance / 80)} dk</strong></span>
+                    </div>
+                  )}
 
                   {/* Leaflet Map for Security Guard */}
-                  <PickupMap pickup={r} />
+                  <PickupMap pickup={r} schoolCoords={secSchoolCoords} schoolName={dbState.schoolName} />
 
                   <div style={{ marginTop: '10px', display: 'flex', gap: '8px' }}>
                     {r.status === 'REQUESTED' && (
@@ -3080,6 +3082,25 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
   // Teacher form
   const [tName, setTName] = useState('');
   const [tSubject, setTSubject] = useState('');
+  const [tPassword, setTPassword] = useState('');
+  const [lastCreatedTeacher, setLastCreatedTeacher] = useState(null);
+
+  // Class Group Management
+  const [newClassName, setNewClassName] = useState('');
+
+  // School Location Management
+  const [schoolLat, setSchoolLat] = useState(dbState.schoolLatitude ?? '');
+  const [schoolLng, setSchoolLng] = useState(dbState.schoolLongitude ?? '');
+  const [locLoading, setLocLoading] = useState(false);
+
+  useEffect(() => {
+    if (dbState.schoolLatitude !== null && dbState.schoolLatitude !== undefined && schoolLat === '') {
+      setSchoolLat(String(dbState.schoolLatitude));
+    }
+    if (dbState.schoolLongitude !== null && dbState.schoolLongitude !== undefined && schoolLng === '') {
+      setSchoolLng(String(dbState.schoolLongitude));
+    }
+  }, [dbState.schoolLatitude, dbState.schoolLongitude]);
 
   // Announcement form
   const [annTitle, setAnnTitle] = useState('');
@@ -3358,18 +3379,158 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
     e.preventDefault();
     if (!tName || !tSubject) return;
     try {
-      await fetch(`${API_BASE}/teachers`, {
+      const res = await fetch(`${API_BASE}/teachers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: tName, subject: tSubject })
+        body: JSON.stringify({ name: tName.trim(), subject: tSubject.trim(), password: tPassword.trim() || '123' })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || 'Öğretmen eklenemedi!', true);
+        return;
+      }
+      setLastCreatedTeacher({
+        name: data.teacher?.name || tName.trim(),
+        username: data.teacher?.username || '',
+        password: data.defaultPassword || tPassword.trim() || '123'
       });
       setTName('');
       setTSubject('');
+      setTPassword('');
       fetchData();
-      showToast('Öğretmen eklendi.');
+      showToast(`Öğretmen eklendi! Kullanıcı: ${data.teacher?.username} | Şifre: ${data.defaultPassword || '123'}`);
     } catch (e) {
       console.error(e);
+      showToast('Öğretmen eklenirken bağlantı hatası oluştu!', true);
     }
+  };
+
+  const handleResetTeacherPassword = async (teacher) => {
+    const inputPwd = window.prompt(`"${teacher.name}" (${teacher.username}) için yeni giriş şifresi belirleyiniz:`, '123');
+    if (inputPwd === null) return;
+    const trimmed = inputPwd.trim();
+    if (!trimmed || trimmed.length < 3) {
+      showToast('Şifre en az 3 karakter olmalıdır!', true);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/teachers/${teacher.id}/password`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword: trimmed })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(`${teacher.name} şifresi güncellendi: "${trimmed}"`);
+      } else {
+        showToast(data.message || 'Şifre güncellenemedi!', true);
+      }
+    } catch (err) {
+      showToast('Şifre güncellenirken hata oluştu!', true);
+    }
+  };
+
+  const handleDeleteTeacher = async (teacher) => {
+    if (!window.confirm(`"${teacher.name}" öğretmenini silmek istediğinize emin misiniz?`)) return;
+    try {
+      const res = await fetch(`${API_BASE}/teachers/${teacher.id}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        fetchData();
+        showToast('Öğretmen silindi.');
+      } else {
+        showToast(data.message || 'Öğretmen silinemedi!', true);
+      }
+    } catch (err) {
+      showToast('Öğretmen silinirken hata oluştu!', true);
+    }
+  };
+
+  const handleAddClass = async (e) => {
+    e.preventDefault();
+    const trimmed = newClassName.trim();
+    if (!trimmed) return;
+    try {
+      const res = await fetch(`${API_BASE}/classes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ className: trimmed })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || 'Sınıf eklenemedi!', true);
+        return;
+      }
+      setNewClassName('');
+      fetchData();
+      showToast(`"${trimmed}" sınıfı eklendi.`);
+    } catch (err) {
+      showToast('Sınıf eklenirken hata oluştu!', true);
+    }
+  };
+
+  const handleDeleteClass = async (clsName) => {
+    if (!window.confirm(`"${clsName}" sınıfını silmek istediğinize emin misiniz?`)) return;
+    try {
+      const res = await fetch(`${API_BASE}/classes/${encodeURIComponent(clsName)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || 'Sınıf silinemedi!', true);
+        return;
+      }
+      fetchData();
+      showToast(`"${clsName}" sınıfı silindi.`);
+    } catch (err) {
+      showToast('Sınıf silinirken hata oluştu!', true);
+    }
+  };
+
+  const handleSaveSchoolLocation = async (latVal, lngVal) => {
+    const lat = Number(latVal);
+    const lng = Number(lngVal);
+    if (isNaN(lat) || isNaN(lng) || !lat || !lng) {
+      showToast('Lütfen geçerli enlem ve boylam değeri giriniz!', true);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/school-name`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ latitude: lat, longitude: lng })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSchoolLat(String(lat));
+        setSchoolLng(String(lng));
+        fetchData();
+        showToast('Okul harita konumu başarıyla kaydedildi.');
+      } else {
+        showToast(data.message || 'Konum kaydedilemedi!', true);
+      }
+    } catch (err) {
+      showToast('Konum kaydedilirken hata oluştu!', true);
+    }
+  };
+
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      showToast('Cihazınızda konum desteği bulunmuyor.', true);
+      return;
+    }
+    setLocLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        setLocLoading(false);
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        await handleSaveSchoolLocation(lat, lng);
+      },
+      () => {
+        setLocLoading(false);
+        showToast('Konum alınamadı. Lütfen konum iznini açınız.', true);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   };
 
   const handleAddAnnouncement = async (e) => {
@@ -3503,18 +3664,38 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
         </div>
       )}
 
-      <div className="admin-tabs">
-        <div className={`admin-tab ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>Genel Panel</div>
-        <div className={`admin-tab ${activeTab === 'attendance_report' ? 'active' : ''}`} onClick={() => setActiveTab('attendance_report')}>📋 Toplu Yoklama Raporu</div>
-        <div className={`admin-tab ${activeTab === 'students' ? 'active' : ''}`} onClick={() => setActiveTab('students')}>Öğrenciler</div>
-        <div className={`admin-tab ${activeTab === 'teachers' ? 'active' : ''}`} onClick={() => setActiveTab('teachers')}>Öğretmenler</div>
-        <div className={`admin-tab ${activeTab === 'lessons' ? 'active' : ''}`} onClick={() => setActiveTab('lessons')}>Ders Programları</div>
-        <div className={`admin-tab ${activeTab === 'announcements' ? 'active' : ''}`} onClick={() => setActiveTab('announcements')}>Duyurular</div>
-        <div className={`admin-tab ${activeTab === 'operations' ? 'active' : ''}`} onClick={() => setActiveTab('operations')}>Gelişmiş Modüller</div>
+      <div style={{ marginBottom: '18px' }}>
+        <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          Yönetim Menüsü
+        </label>
+        <select
+          value={activeTab}
+          onChange={(e) => setActiveTab(e.target.value)}
+          style={{
+            width: '100%',
+            padding: '12px 14px',
+            borderRadius: '12px',
+            border: '2px solid var(--primary)',
+            background: 'var(--surface)',
+            color: 'var(--primary)',
+            fontSize: '15px',
+            fontWeight: '700',
+            cursor: 'pointer'
+          }}
+        >
+          <option value="dashboard">📊 Genel Panel & Okul Konumu</option>
+          <option value="attendance_report">📋 Toplu Yoklama Raporu</option>
+          <option value="classes">🏫 Sınıf / Grup Yönetimi ({dbState.classes.length})</option>
+          <option value="students">🎓 Öğrenciler ({totalStudents})</option>
+          <option value="teachers">🧑‍🏫 Öğretmenler ({totalTeachers})</option>
+          <option value="lessons">📅 Ders Programları</option>
+          <option value="announcements">📢 Duyurular</option>
+          <option value="operations">⚙️ Gelişmiş Modüller (Ödeme, İzin, Anket)</option>
+        </select>
       </div>
 
       {activeTab === 'dashboard' && (
-        <>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="stats-row">
             <div className="stat-card"><div className="num">{totalStudents}</div><div className="lbl">Kayıtlı Öğrenci</div></div>
             <div className="stat-card"><div className="num">{totalTeachers}</div><div className="lbl">Öğretmen Kadrosu</div></div>
@@ -3522,7 +3703,41 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
             <div className="stat-card"><div className="num" style={{ color: 'var(--accent)' }}>{activePickups}</div><div className="lbl">Bekleyen Teslim</div></div>
           </div>
 
-          <div className="grid2">
+          <div className="card" style={{ borderLeft: '4px solid var(--accent)' }}>
+            <h3 style={{ marginTop: 0, fontSize: '16px', color: 'var(--primary)' }}>📍 Okul Konumu (Harita Teslim Noktası)</h3>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 0, marginBottom: '12px' }}>
+              Veliler "Öğrenciyi Çağır" dediğinde haritada bu konum <strong>{dbState.schoolName}</strong> olarak gösterilir.
+            </p>
+            <button
+              type="button"
+              className="btn btn-accent"
+              onClick={handleUseCurrentLocation}
+              disabled={locLoading}
+              style={{ width: '100%', marginBottom: '12px' }}
+            >
+              {locLoading ? 'Konum Alınıyor...' : '📍 Şu Anki Konumumu Okul Konumu Olarak Kaydet'}
+            </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div className="field">
+                <label>Enlem (Latitude)</label>
+                <input type="text" value={schoolLat} onChange={(e) => setSchoolLat(e.target.value)} placeholder="Örn: 41.008238" />
+              </div>
+              <div className="field">
+                <label>Boylam (Longitude)</label>
+                <input type="text" value={schoolLng} onChange={(e) => setSchoolLng(e.target.value)} placeholder="Örn: 28.978359" />
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => handleSaveSchoolLocation(schoolLat, schoolLng)}
+                style={{ width: '100%' }}
+              >
+                Manuel Konumu Kaydet
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div className="card" style={{ borderLeft: '4px solid var(--error)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
                 <h3 style={{ margin: 0, color: 'var(--error)', fontSize: '16px' }}>🚨 Bugün Gelmeyen Öğrenciler (Toplu Liste)</h3>
@@ -3571,7 +3786,53 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
               </div>
             </div>
           </div>
-        </>
+        </div>
+      )}
+
+      {activeTab === 'classes' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <form onSubmit={handleAddClass} className="card">
+            <h3>🏫 Yeni Sınıf / Grup Ekle</h3>
+            <div className="field">
+              <label>Sınıf veya Grup Adı *</label>
+              <input
+                type="text"
+                value={newClassName}
+                onChange={(e) => setNewClassName(e.target.value)}
+                placeholder="Örn: 4-A, 5-B, Anaokulu Papatya, Değerler Grubu 1"
+                required
+              />
+            </div>
+            <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>+ Sınıf / Grup Ekle</button>
+          </form>
+
+          <div className="card">
+            <h3>Kayıtlı Sınıflar / Gruplar ({dbState.classes.length})</h3>
+            {dbState.classes.length === 0 ? emptyBlock('Henüz sınıf eklenmemiş. Yukarıdan ilk sınıfınızı ekleyebilirsiniz.') : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {dbState.classes.map((cls, i) => {
+                  const count = dbState.students.filter(s => s.className === cls).length;
+                  return (
+                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', background: 'var(--surface-2)', borderRadius: '10px', border: '1px solid var(--border)' }}>
+                      <div>
+                        <strong style={{ fontSize: '14px' }}>{cls}</strong>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{count} kayıtlı öğrenci</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => handleDeleteClass(cls)}
+                        style={{ color: 'var(--error)', borderColor: 'rgba(220,38,38,0.3)' }}
+                      >
+                        Sil
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {activeTab === 'attendance_report' && (
@@ -3634,127 +3895,126 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
       )}
 
       {activeTab === 'students' && (
-        <div className="grid2">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <form onSubmit={handleAddStudent} className="card" style={{ maxWidth: '100%', overflowX: 'hidden' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
-              <h3 style={{ margin: 0, fontSize: '18px', color: 'var(--primary)' }}>Yeni Öğrenci / Veli Kayıt Formu</h3>
-              <span style={{ fontSize: '12px', color: 'var(--accent)', fontWeight: 'bold' }}>* Tüm Alanlar Zorunludur</span>
+            <div style={{ marginBottom: '14px', borderBottom: '1px solid var(--border)', paddingBottom: '8px' }}>
+              <h3 style={{ margin: '0 0 4px', fontSize: '18px', color: 'var(--primary)' }}>Yeni Öğrenci / Veli Kayıt Formu</h3>
+              <span style={{ fontSize: '12px', color: 'var(--accent)', fontWeight: 'bold' }}>* İşaretli Alanlar Zorunludur</span>
             </div>
             
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {/* Öğrenci Bilgileri */}
-              <div style={{ background: 'var(--surface-2)', padding: '12px', borderRadius: '12px', border: '1px solid var(--border)' }}>
-                <h4 style={{ margin: '0 0 10px', color: 'var(--primary)', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '4px' }}>Öğrenci Bilgileri</h4>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                  <div className="field">
-                    <label>Adı *</label>
-                    <input type="text" value={stName} onChange={(e) => setStName(e.target.value)} required />
-                  </div>
-                  <div className="field">
-                    <label>Soyadı *</label>
-                    <input type="text" value={stSurname} onChange={(e) => setStSurname(e.target.value)} required />
-                  </div>
+              <div style={{ background: 'var(--surface-2)', padding: '14px', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <h4 style={{ margin: 0, color: 'var(--primary)', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '6px' }}>Öğrenci Bilgileri</h4>
+                <div className="field">
+                  <label>Adı *</label>
+                  <input type="text" value={stName} onChange={(e) => setStName(e.target.value)} required />
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '8px' }}>
-                  <div className="field">
-                    <label>Doğum Tarihi</label>
-                    <input type="date" value={stBirthDate} onChange={(e) => setStBirthDate(e.target.value)} />
-                  </div>
-                  <div className="field">
-                    <label>T.C. Kimlik No</label>
-                    <input type="text" value={stTcNo} onChange={(e) => setStTcNo(e.target.value)} maxLength="11" />
-                  </div>
+                <div className="field">
+                  <label>Soyadı *</label>
+                  <input type="text" value={stSurname} onChange={(e) => setStSurname(e.target.value)} required />
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '8px' }}>
-                  <div className="field">
-                    <label>Sınıfı / Grubu *</label>
+                <div className="field">
+                  <label>Doğum Tarihi</label>
+                  <input type="date" value={stBirthDate} onChange={(e) => setStBirthDate(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>T.C. Kimlik No</label>
+                  <input type="text" value={stTcNo} onChange={(e) => setStTcNo(e.target.value)} maxLength="11" />
+                </div>
+                <div className="field">
+                  <label>Sınıfı / Grubu *</label>
+                  {dbState.classes.length === 0 ? (
+                    <div style={{ padding: '10px', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '8px', fontSize: '12px' }}>
+                      Henüz sınıf tanımlanmamış.{' '}
+                      <button type="button" onClick={() => setActiveTab('classes')} style={{ background: 'none', border: 'none', color: 'var(--accent)', fontWeight: '700', textDecoration: 'underline', cursor: 'pointer', padding: 0 }}>
+                        Buradan sınıf ekleyin
+                      </button>
+                    </div>
+                  ) : (
                     <select value={stClass} onChange={(e) => setStClass(e.target.value)} required>
                       {dbState.classes.map((c, i) => <option key={i} value={c}>{c}</option>)}
                     </select>
-                  </div>
-                  <div className="field">
-                    <label>Öğrenci Fotoğrafı</label>
-                    <input type="file" accept="image/*" onChange={handlePhotoUpload} />
-                    {photoUploading && <div style={{ fontSize: '10px', color: 'var(--accent)' }}>Yükleniyor...</div>}
-                    {stPhotoUrl && <div style={{ fontSize: '10px', color: 'var(--success)' }}>✓ Yüklendi</div>}
-                  </div>
+                  )}
+                </div>
+                <div className="field">
+                  <label>Öğrenci Fotoğrafı</label>
+                  <input type="file" accept="image/*" onChange={handlePhotoUpload} />
+                  {photoUploading && <div style={{ fontSize: '11px', color: 'var(--accent)' }}>Yükleniyor...</div>}
+                  {stPhotoUrl && <div style={{ fontSize: '11px', color: 'var(--success)' }}>✓ Yüklendi</div>}
                 </div>
               </div>
 
-              {/* Veli Bilgileri */}
-              <div style={{ background: 'var(--surface-2)', padding: '12px', borderRadius: '12px', border: '1px solid var(--border)' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                  <div>
-                    <h4 style={{ margin: '0 0 10px', color: '#B45309', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '4px' }}>Anne Bilgileri</h4>
-                    <div className="field"><label>Adı</label><input type="text" value={stMotherName} onChange={(e) => setStMotherName(e.target.value)} /></div>
-                    <div className="field" style={{ marginTop: '6px' }}><label>Soyadı</label><input type="text" value={stMotherSurname} onChange={(e) => setStMotherSurname(e.target.value)} /></div>
-                    <div className="field" style={{ marginTop: '6px' }}><label>Mesleği</label><input type="text" value={stMotherJob} onChange={(e) => setStMotherJob(e.target.value)} /></div>
-                    <div className="field" style={{ marginTop: '6px' }}><label>Telefon Numarası</label><input type="text" value={stMotherPhone} onChange={(e) => setStMotherPhone(e.target.value)} placeholder="05xx xxx xx xx" /></div>
-                  </div>
-                  <div>
-                    <h4 style={{ margin: '0 0 10px', color: '#B45309', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '4px' }}>Baba Bilgileri</h4>
-                    <div className="field"><label>Adı</label><input type="text" value={stFatherName} onChange={(e) => setStFatherName(e.target.value)} /></div>
-                    <div className="field" style={{ marginTop: '6px' }}><label>Soyadı</label><input type="text" value={stFatherSurname} onChange={(e) => setStFatherSurname(e.target.value)} /></div>
-                    <div className="field" style={{ marginTop: '6px' }}><label>Mesleği</label><input type="text" value={stFatherJob} onChange={(e) => setStFatherJob(e.target.value)} /></div>
-                    <div className="field" style={{ marginTop: '6px' }}><label>Telefon Numarası</label><input type="text" value={stFatherPhone} onChange={(e) => setStFatherPhone(e.target.value)} placeholder="05xx xxx xx xx" /></div>
-                  </div>
-                </div>
+              {/* Anne Bilgileri */}
+              <div style={{ background: 'var(--surface-2)', padding: '14px', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <h4 style={{ margin: 0, color: '#B45309', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '6px' }}>Anne Bilgileri</h4>
+                <div className="field"><label>Adı</label><input type="text" value={stMotherName} onChange={(e) => setStMotherName(e.target.value)} /></div>
+                <div className="field"><label>Soyadı</label><input type="text" value={stMotherSurname} onChange={(e) => setStMotherSurname(e.target.value)} /></div>
+                <div className="field"><label>Mesleği</label><input type="text" value={stMotherJob} onChange={(e) => setStMotherJob(e.target.value)} /></div>
+                <div className="field"><label>Telefon Numarası</label><input type="text" value={stMotherPhone} onChange={(e) => setStMotherPhone(e.target.value)} placeholder="05xx xxx xx xx" /></div>
+              </div>
 
-                {/* Veli Mobil Giriş Şifresi Belirleme */}
-                <div style={{ marginTop: '12px', padding: '10px 12px', background: 'rgba(37, 99, 235, 0.06)', borderRadius: '10px', border: '1px dashed var(--accent)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                    <label style={{ margin: 0, fontWeight: '700', color: 'var(--accent)', fontSize: '13px' }}>
-                      🔑 Veli Mobil Giriş Şifresi *
-                    </label>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Varsayılan: 123</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={stParentPassword}
-                    onChange={(e) => setStParentPassword(e.target.value)}
-                    placeholder="Şifre belirleyiniz (Örn: 123456 veya 123)"
-                    style={{ background: 'var(--surface)', fontWeight: '600' }}
-                  />
-                  <small style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
-                    Velinin Okul360 uygulamasına giriş yaparken kullanacağı şifredir. Veli daha sonra profilinden şifresini değiştirebilir.
-                  </small>
+              {/* Baba Bilgileri */}
+              <div style={{ background: 'var(--surface-2)', padding: '14px', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <h4 style={{ margin: 0, color: '#B45309', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '6px' }}>Baba Bilgileri</h4>
+                <div className="field"><label>Adı</label><input type="text" value={stFatherName} onChange={(e) => setStFatherName(e.target.value)} /></div>
+                <div className="field"><label>Soyadı</label><input type="text" value={stFatherSurname} onChange={(e) => setStFatherSurname(e.target.value)} /></div>
+                <div className="field"><label>Mesleği</label><input type="text" value={stFatherJob} onChange={(e) => setStFatherJob(e.target.value)} /></div>
+                <div className="field"><label>Telefon Numarası</label><input type="text" value={stFatherPhone} onChange={(e) => setStFatherPhone(e.target.value)} placeholder="05xx xxx xx xx" /></div>
+              </div>
+
+              {/* Veli Mobil Giriş Şifresi Belirleme */}
+              <div style={{ padding: '12px 14px', background: 'rgba(37, 99, 235, 0.06)', borderRadius: '12px', border: '1px dashed var(--accent)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                  <label style={{ margin: 0, fontWeight: '700', color: 'var(--accent)', fontSize: '13px' }}>
+                    🔑 Veli Mobil Giriş Şifresi *
+                  </label>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Varsayılan: 123</span>
                 </div>
+                <input
+                  type="text"
+                  value={stParentPassword}
+                  onChange={(e) => setStParentPassword(e.target.value)}
+                  placeholder="Şifre belirleyiniz (Örn: 123456 veya 123)"
+                  style={{ background: 'var(--surface)', fontWeight: '600' }}
+                />
+                <small style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
+                  Velinin Okul360 uygulamasına giriş yaparken kullanacağı şifredir. Veli daha sonra profilinden şifresini değiştirebilir.
+                </small>
               </div>
 
               {/* Acil Durum ve Ek Sorular */}
-              <div style={{ background: 'var(--surface-2)', padding: '12px', borderRadius: '12px', border: '1px solid var(--border)' }}>
-                <h4 style={{ margin: '0 0 10px', color: 'var(--primary)', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '4px' }}>Acil Durum & Detaylar</h4>
+              <div style={{ background: 'var(--surface-2)', padding: '14px', borderRadius: '12px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <h4 style={{ margin: 0, color: 'var(--primary)', fontSize: '14px', borderBottom: '1px dashed var(--border)', paddingBottom: '6px' }}>Acil Durum & Detaylar</h4>
                 
                 <div className="field">
                   <label>Anne-Babaya ulaşılamadığı zaman aranacak kişi ve tel no.</label>
                   <input type="text" value={stEmergencyContact} onChange={(e) => setStEmergencyContact(e.target.value)} placeholder="İsim - Derece - Telefon" />
                 </div>
                 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '8px', marginTop: '8px' }}>
-                  <div className="field">
-                    <label>Dini Eğitim Aldı mı?</label>
-                    <select value={stPrevReligiousEdu} onChange={(e) => setStPrevReligiousEdu(e.target.value)}>
-                      <option value="Hayır">Hayır</option>
-                      <option value="Evet">Evet</option>
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>Aldı ise Nereden?</label>
-                    <input type="text" value={stPrevReligiousEduDetail} onChange={(e) => setStPrevReligiousEduDetail(e.target.value)} placeholder="Örn: Kurs, Camii vb." disabled={stPrevReligiousEdu === 'Hayır'} />
-                  </div>
+                <div className="field">
+                  <label>Dini Eğitim Aldı mı?</label>
+                  <select value={stPrevReligiousEdu} onChange={(e) => setStPrevReligiousEdu(e.target.value)}>
+                    <option value="Hayır">Hayır</option>
+                    <option value="Evet">Evet</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Aldı ise Nereden?</label>
+                  <input type="text" value={stPrevReligiousEduDetail} onChange={(e) => setStPrevReligiousEduDetail(e.target.value)} placeholder="Örn: Kurs, Camii vb." disabled={stPrevReligiousEdu === 'Hayır'} />
                 </div>
 
-                <div className="field" style={{ marginTop: '8px' }}>
+                <div className="field">
                   <label>Rahatsızlık veya Herhangi Bir Ürüne Alerjisi Var mı?</label>
                   <input type="text" value={stHealthAllergyInfo} onChange={(e) => setStHealthAllergyInfo(e.target.value)} placeholder="Açıklama giriniz" />
                 </div>
 
-                <div className="field" style={{ marginTop: '8px' }}>
+                <div className="field">
                   <label>Eklemek İstedikleriniz (Notlar)</label>
                   <textarea value={stAdditionalNotes} onChange={(e) => setStAdditionalNotes(e.target.value)} placeholder="Ekstra belirtmek istediğiniz hususlar..."></textarea>
                 </div>
 
-                <div className="field" style={{ marginTop: '8px' }}>
+                <div className="field">
                   <label>Bize Nasıl Ulaştınız?</label>
                   <input type="text" value={stReferralSource} onChange={(e) => setStReferralSource(e.target.value)} placeholder="Broşür, İnternet, Arkadaş vb." />
                 </div>
@@ -3820,38 +4080,59 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
       )}
 
       {activeTab === 'teachers' && (
-        <div className="grid2">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <form onSubmit={handleAddTeacher} className="card">
-            <h3>Öğretmen Tanımlama</h3>
-            <div className="field"><label>Ad Soyad</label><input type="text" value={tName} onChange={(e) => setTName(e.target.value)} required /></div>
-            <div className="field"><label>Branş</label><input type="text" value={tSubject} onChange={(e) => setTSubject(e.target.value)} required /></div>
-            <button type="submit" className="btn btn-accent">Kaydet</button>
+            <h3>🧑‍🏫 Öğretmen Tanımlama</h3>
+            <div className="field"><label>Ad Soyad *</label><input type="text" value={tName} onChange={(e) => setTName(e.target.value)} placeholder="Örn: Kübra Yılmaz" required /></div>
+            <div className="field"><label>Branş *</label><input type="text" value={tSubject} onChange={(e) => setTSubject(e.target.value)} placeholder="Örn: Değerler Eğitimi, Matematik" required /></div>
+            <div className="field">
+              <label>🔑 Giriş Şifresi</label>
+              <input type="text" value={tPassword} onChange={(e) => setTPassword(e.target.value)} placeholder="Şifre belirleyin (boş bırakılırsa 123)" />
+              <small style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Kullanıcı adı ad ve soyad birleştirilerek otomatik oluşturulur (örn: kubrayilmaz).</small>
+            </div>
+            <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Öğretmeni Kaydet</button>
+
+            {lastCreatedTeacher && (
+              <div style={{ marginTop: '12px', padding: '12px', background: 'var(--success-bg)', border: '1px solid var(--success)', borderRadius: '10px', fontSize: '13px', color: '#065F46' }}>
+                <div><strong>✓ Öğretmen Oluşturuldu:</strong> {lastCreatedTeacher.name}</div>
+                <div style={{ marginTop: '4px' }}>Kullanıcı Adı: <strong className="mono">{lastCreatedTeacher.username}</strong></div>
+                <div>Giriş Şifresi: <strong className="mono">{lastCreatedTeacher.password}</strong></div>
+              </div>
+            )}
           </form>
 
           <div className="card">
-            <h3>Öğretmen Kadrosu</h3>
-            <div style={{ overflowX: 'auto' }}>
-              <table>
-                <thead>
-                  <tr><th>Öğretmen</th><th>Branş</th><th>Username (Login)</th></tr>
-                </thead>
-                <tbody>
-                  {dbState.teachers.map((t, i) => (
-                    <tr key={i}>
-                      <td><strong>{t.name}</strong></td>
-                      <td><span className="pill green">{t.subject}</span></td>
-                      <td className="mono">{t.username}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <h3>Öğretmen Kadrosu ({dbState.teachers.length})</h3>
+            {dbState.teachers.length === 0 ? emptyBlock('Henüz öğretmen eklenmemiş.') : (
+              <div style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr><th>Öğretmen</th><th>Branş</th><th>Kullanıcı Adı</th><th>İşlemler</th></tr>
+                  </thead>
+                  <tbody>
+                    {dbState.teachers.map((t, i) => (
+                      <tr key={i}>
+                        <td><strong>{t.name}</strong></td>
+                        <td><span className="pill green">{t.subject}</span></td>
+                        <td className="mono">{t.username}</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button type="button" className="btn btn-outline btn-sm" onClick={() => handleResetTeacherPassword(t)}>🔑 Şifre</button>
+                            <button type="button" className="btn btn-outline btn-sm" onClick={() => handleDeleteTeacher(t)} style={{ color: 'var(--error)', borderColor: 'rgba(220,38,38,0.3)' }}>Sil</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {activeTab === 'lessons' && (
-        <div className="grid2">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <form onSubmit={handleAddLesson} className="card">
             <h3>Yeni Ders Ekle</h3>
             <div className="field">
@@ -3871,17 +4152,15 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
                 <option value="-">- Boş / Yemek -</option>
               </select>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-              <div className="field">
-                <label>Başlangıç Saat</label>
-                <input type="text" value={lesStart} onChange={(e) => setLesStart(e.target.value)} placeholder="09:00" required />
-              </div>
-              <div className="field">
-                <label>Bitiş Saat</label>
-                <input type="text" value={lesEnd} onChange={(e) => setLesEnd(e.target.value)} placeholder="09:40" required />
-              </div>
+            <div className="field">
+              <label>Başlangıç Saat</label>
+              <input type="text" value={lesStart} onChange={(e) => setLesStart(e.target.value)} placeholder="09:00" required />
             </div>
-            <button type="submit" className="btn btn-accent">Programı Güncelle (Ders Ekle)</button>
+            <div className="field">
+              <label>Bitiş Saat</label>
+              <input type="text" value={lesEnd} onChange={(e) => setLesEnd(e.target.value)} placeholder="09:40" required />
+            </div>
+            <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Programı Güncelle (Ders Ekle)</button>
           </form>
 
           <div className="card">
@@ -3915,7 +4194,7 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
       )}
 
       {activeTab === 'announcements' && (
-        <div className="grid2">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <form onSubmit={handleAddAnnouncement} className="card">
             <h3>Kurumsal Duyuru Oluştur</h3>
             <div className="field"><label>Başlık</label><input type="text" value={annTitle} onChange={(e) => setAnnTitle(e.target.value)} required /></div>
@@ -3927,13 +4206,13 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
               </select>
             </div>
             <div className="field"><label>Duyuru Metni</label><textarea value={annMsg} onChange={(e) => setAnnMsg(e.target.value)} required></textarea></div>
-            <button type="submit" className="btn btn-accent">Yayınla</button>
+            <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Yayınla</button>
           </form>
 
           <div className="card">
             <h3>Duyuru Arşivi</h3>
             <div style={{ maxHeight: '350px', overflowY: 'auto' }}>
-              {dbState.announcements.slice().reverse().map((a, i) => (
+              {dbState.announcements.length === 0 ? emptyBlock('Henüz duyuru yayınlanmadı.') : dbState.announcements.slice().reverse().map((a, i) => (
                 <div className="row" key={i} style={{ display: 'block', padding: '12px 0' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
                     <strong>📢 {a.title}</strong>
@@ -3947,80 +4226,72 @@ function AdminConsole({ user, dbState, fetchData, showToast, simTime, logOut, op
         </div>
       )}
       {activeTab === 'operations' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            {/* Finans Modülü */}
-            <form onSubmit={handleSaveFinance} className="card">
-              <h3>💵 Veli Ödeme ve Taksit Tanımlama</h3>
-              <div className="field">
-                <label>Öğrenci Seç</label>
-                <select value={finStudent} onChange={(e) => setFinStudent(e.target.value)} required>
-                  {dbState.students.map((s, i) => <option key={i} value={s.id}>{s.name} {s.surname || ''}</option>)}
-                </select>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                <div className="field">
-                  <label>Toplam Borç (TL)</label>
-                  <input type="number" value={finTotalAmount} onChange={(e) => setFinTotalAmount(e.target.value)} placeholder="45000" required />
-                </div>
-                <div className="field">
-                  <label>Ödenen Tutar (TL)</label>
-                  <input type="number" value={finPaidAmount} onChange={(e) => setFinPaidAmount(e.target.value)} placeholder="15000" required />
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '6px' }}>
-                <div className="field">
-                  <label>Taksit Sayısı</label>
-                  <input type="number" value={finInstallments} onChange={(e) => setFinInstallments(Number(e.target.value))} min="1" required />
-                </div>
-                <div className="field">
-                  <label>Sıradaki Vade Tarihi</label>
-                  <input type="date" value={finDueDate} onChange={(e) => setFinDueDate(e.target.value)} required />
-                </div>
-              </div>
-              <button type="submit" className="btn btn-accent" style={{ marginTop: '12px', width: '100%' }}>Finansal Durumu Güncelle</button>
-            </form>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Finans Modülü */}
+          <form onSubmit={handleSaveFinance} className="card">
+            <h3>💵 Veli Ödeme ve Taksit Tanımlama</h3>
+            <div className="field">
+              <label>Öğrenci Seç</label>
+              <select value={finStudent} onChange={(e) => setFinStudent(e.target.value)} required>
+                {dbState.students.map((s, i) => <option key={i} value={s.id}>{s.name} {s.surname || ''}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label>Toplam Borç (TL)</label>
+              <input type="number" value={finTotalAmount} onChange={(e) => setFinTotalAmount(e.target.value)} placeholder="Örn: 45000" required />
+            </div>
+            <div className="field">
+              <label>Ödenen Tutar (TL)</label>
+              <input type="number" value={finPaidAmount} onChange={(e) => setFinPaidAmount(e.target.value)} placeholder="Örn: 15000" required />
+            </div>
+            <div className="field">
+              <label>Taksit Sayısı</label>
+              <input type="number" value={finInstallments} onChange={(e) => setFinInstallments(Number(e.target.value))} min="1" required />
+            </div>
+            <div className="field">
+              <label>Sıradaki Vade Tarihi</label>
+              <input type="date" value={finDueDate} onChange={(e) => setFinDueDate(e.target.value)} required />
+            </div>
+            <button type="submit" className="btn btn-accent" style={{ marginTop: '12px', width: '100%' }}>Finansal Durumu Güncelle</button>
+          </form>
 
-            {/* İzin Muvafakatnamesi Modülü */}
-            <form onSubmit={handleCreateConsent} className="card">
-              <h3>📋 Yeni Muvafakatname (Veli İzni) Yayınla</h3>
-              <div className="field">
-                <label>Öğrenci Seç</label>
-                <select value={conStudent} onChange={(e) => setConStudent(e.target.value)} required>
-                  {dbState.students.map((s, i) => <option key={i} value={s.id}>{s.name} {s.surname || ''}</option>)}
-                </select>
-              </div>
-              <div className="field">
-                <label>Muvafakatname Başlığı</label>
-                <input type="text" value={conTitle} onChange={(e) => setConTitle(e.target.value)} placeholder="Örn: Piknik Gezisi Muvafakatnamesi" required />
-              </div>
-              <div className="field">
-                <label>Muvafakatname Detaylı Açıklaması</label>
-                <textarea value={conDesc} onChange={(e) => setConDesc(e.target.value)} placeholder="Etkinlik kuralları ve detayları..." required></textarea>
-              </div>
-              <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Muvafakatname Gönder</button>
-            </form>
-          </div>
+          {/* İzin Muvafakatnamesi Modülü */}
+          <form onSubmit={handleCreateConsent} className="card">
+            <h3>📋 Yeni Muvafakatname (Veli İzni) Yayınla</h3>
+            <div className="field">
+              <label>Öğrenci Seç</label>
+              <select value={conStudent} onChange={(e) => setConStudent(e.target.value)} required>
+                {dbState.students.map((s, i) => <option key={i} value={s.id}>{s.name} {s.surname || ''}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label>Muvafakatname Başlığı</label>
+              <input type="text" value={conTitle} onChange={(e) => setConTitle(e.target.value)} placeholder="Örn: Piknik Gezisi Muvafakatnamesi" required />
+            </div>
+            <div className="field">
+              <label>Muvafakatname Detaylı Açıklaması</label>
+              <textarea value={conDesc} onChange={(e) => setConDesc(e.target.value)} placeholder="Etkinlik kuralları ve detayları..." required></textarea>
+            </div>
+            <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Muvafakatname Gönder</button>
+          </form>
 
-          <div>
-            {/* Anket Modülü */}
-            <form onSubmit={handleCreateSurvey} className="card">
-              <h3>📊 Yeni Anket Yayınla (Tüm Okul)</h3>
-              <div className="field">
-                <label>Anket Başlığı</label>
-                <input type="text" value={survTitle} onChange={(e) => setSurvTitle(e.target.value)} placeholder="Örn: Kulüp Faaliyetleri" required />
-              </div>
-              <div className="field">
-                <label>Anket Sorusu</label>
-                <input type="text" value={survQuestion} onChange={(e) => setSurvQuestion(e.target.value)} placeholder="Örn: Hangi kulübe katılmak istersiniz?" required />
-              </div>
-              <div className="field">
-                <label>Seçenekler (Virgülle Ayırın)</label>
-                <input type="text" value={survOptions} onChange={(e) => setSurvOptions(e.target.value)} placeholder="Örn: Evet, Hayır, Kararsızım" required />
-              </div>
-              <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Anketi Yayınla</button>
-            </form>
-          </div>
+          {/* Anket Modülü */}
+          <form onSubmit={handleCreateSurvey} className="card">
+            <h3>📊 Yeni Anket Yayınla (Tüm Okul)</h3>
+            <div className="field">
+              <label>Anket Başlığı</label>
+              <input type="text" value={survTitle} onChange={(e) => setSurvTitle(e.target.value)} placeholder="Örn: Kulüp Faaliyetleri" required />
+            </div>
+            <div className="field">
+              <label>Anket Sorusu</label>
+              <input type="text" value={survQuestion} onChange={(e) => setSurvQuestion(e.target.value)} placeholder="Örn: Hangi kulübe katılmak istersiniz?" required />
+            </div>
+            <div className="field">
+              <label>Seçenekler (Virgülle Ayırın)</label>
+              <input type="text" value={survOptions} onChange={(e) => setSurvOptions(e.target.value)} placeholder="Örn: Evet, Hayır, Kararsızım" required />
+            </div>
+            <button type="submit" className="btn btn-accent" style={{ width: '100%' }}>Anketi Yayınla</button>
+          </form>
         </div>
       )}
     </div>
